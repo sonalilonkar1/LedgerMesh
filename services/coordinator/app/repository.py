@@ -137,6 +137,7 @@ class WorkflowRecord(RedemptionRecord):
     workflow_step: int = 0
     # W3C trace context the redemption was created in (LM-033), if traced.
     trace_context: dict[str, str] | None = None
+    fencing_token: int = 0
 
 
 RECOVERABLE_2PC_STATES = (
@@ -156,6 +157,7 @@ class CoordinatorRepository(Protocol):
         request: CreateRedemptionRequest,
         *,
         connection: Connection | None = None,
+        fencing_token: int = 0,
     ) -> RedemptionRecord: ...
 
     def get(self, transaction_id: UUID) -> RedemptionRecord: ...
@@ -202,15 +204,20 @@ class PostgresCoordinatorRepository:
         request: CreateRedemptionRequest,
         *,
         connection: Connection | None = None,
+        fencing_token: int = 0,
     ) -> RedemptionRecord:
         if connection is not None:
-            return self._create(connection, idempotency_key, request)
+            return self._create(connection, idempotency_key, request, fencing_token)
         # Metrics are published only after this transaction commits (LM-034).
         with metrics_on_commit(), self.engine.begin() as owned_connection:
-            return self._create(owned_connection, idempotency_key, request)
+            return self._create(owned_connection, idempotency_key, request, fencing_token)
 
     def _create(
-        self, connection: Connection, idempotency_key: str, request: CreateRedemptionRequest
+        self,
+        connection: Connection,
+        idempotency_key: str,
+        request: CreateRedemptionRequest,
+        fencing_token: int,
     ) -> RedemptionRecord:
         digest = request_hash(request)
         transaction_id = uuid4()
@@ -228,6 +235,7 @@ class PostgresCoordinatorRepository:
                 coordination_mode=request.coordination_mode,
                 status="REQUESTED",
                 trace_context=current_trace_context(),
+                fencing_token=fencing_token,
             )
             .on_conflict_do_nothing(index_elements=[redemptions.c.idempotency_key])
             .returning(*redemptions.c)
@@ -503,6 +511,7 @@ class PostgresCoordinatorRepository:
             total_points=row.total_points,
             workflow_step=row.workflow_step,
             trace_context=getattr(row, "trace_context", None),
+            fencing_token=row.fencing_token if row.fencing_token is not None else 0,
         )
 
     def _workflow_row(self, connection: Connection, transaction_id: UUID) -> WorkflowRecord:
