@@ -1,10 +1,36 @@
+from .causation import is_root, require_causation
 from .consumer import InboxConsumer, PermanentError, TransientError
 from .envelope import EnvelopeError, EventEnvelope
 from .inbox import Handler, ProcessResult, process_once
 from .kafka import create_consumer, create_producer
+from .logs import (
+    CORRELATION_HEADER,
+    CorrelationMiddleware,
+    configure_logging,
+    envelope_fields,
+    fault,
+    log_context,
+    log_fault_injected,
+)
+from .metrics import MetricsServer, render_metrics, start_metrics_server
 from .outbox import OutgoingMessage, enqueue
 from .publisher import BatchResult, OutboxPublisher
-from .schema import inbox, metadata, outbox
+from .retry import (
+    DeadLetterReason,
+    FailureRouter,
+    RetryConfigError,
+    RetryPolicy,
+    create_retry_consumer,
+)
+from .schema import aggregate_versions, inbox, metadata, outbox, workflow_steps
+from .sequence import (
+    FutureEventError,
+    MissingVersionError,
+    SequenceCheck,
+    SequenceDecision,
+    check_and_advance,
+    in_version_order,
+)
 from .topics import (
     ALL_TOPICS,
     CATALOG_COMMANDS,
@@ -22,6 +48,19 @@ from .topics import (
     ensure_topics,
     retry_topic,
 )
+from .workflow import (
+    Expectation,
+    ExpectationLookup,
+    FutureStepError,
+    MissingCausationError,
+    MissingWorkflowStepError,
+    StaleHandler,
+    StepDecision,
+    check_expected_step,
+    check_participant_step,
+    in_workflow_order,
+    matching_workflow_step,
+)
 
 __all__ = [
     "ALL_TOPICS",
@@ -30,30 +69,66 @@ __all__ = [
     "REDEMPTION_EVENTS",
     "WALLET_COMMANDS",
     "WALLET_RESULTS",
+    "CORRELATION_HEADER",
     "BatchResult",
     "BootstrapReport",
+    "CorrelationMiddleware",
+    "DeadLetterReason",
     "EnvelopeError",
     "EventEnvelope",
+    "Expectation",
+    "ExpectationLookup",
+    "FailureRouter",
+    "FutureEventError",
+    "FutureStepError",
     "Handler",
     "InboxConsumer",
     "KeyBy",
+    "MissingCausationError",
+    "MissingVersionError",
+    "MissingWorkflowStepError",
+    "MetricsServer",
     "OutboxPublisher",
     "OutgoingMessage",
     "PermanentError",
     "ProcessResult",
+    "RetryConfigError",
+    "RetryPolicy",
+    "SequenceCheck",
+    "SequenceDecision",
+    "StaleHandler",
+    "StepDecision",
     "TopicKeyError",
     "TopicMismatchError",
     "TopicSpec",
     "TransientError",
+    "aggregate_versions",
+    "check_and_advance",
+    "check_expected_step",
+    "check_participant_step",
+    "configure_logging",
     "consumer_groups",
     "create_consumer",
     "create_producer",
+    "create_retry_consumer",
     "dead_letter_topic",
     "enqueue",
     "ensure_topics",
+    "envelope_fields",
+    "fault",
+    "in_version_order",
+    "in_workflow_order",
     "inbox",
+    "is_root",
+    "log_context",
+    "log_fault_injected",
+    "matching_workflow_step",
     "metadata",
     "outbox",
     "process_once",
+    "require_causation",
     "retry_topic",
+    "render_metrics",
+    "start_metrics_server",
+    "workflow_steps",
 ]

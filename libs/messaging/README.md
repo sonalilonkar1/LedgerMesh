@@ -12,10 +12,14 @@ Kafka delivers messages **at least once**. This library turns that into **exactl
 ```python
 from ledgermesh_messaging import InboxConsumer, OutgoingMessage, create_consumer
 
+
 async def handle_deduct(session, envelope):
     # Business writes use the same session, so they commit with the inbox row.
     await deduct_points(session, envelope.aggregate_id, envelope.payload["points"])
-    return [OutgoingMessage(topic="wallet.results", key=str(envelope.transaction_id), envelope=reply)]
+    return [
+        OutgoingMessage(topic="wallet.results", key=str(envelope.transaction_id), envelope=reply)
+    ]
+
 
 consumer = InboxConsumer(
     create_consumer(bootstrap, "wallet-service", "wallet.commands"),
@@ -47,7 +51,7 @@ await enqueue(session, WALLET_COMMANDS.message(deduct_points_command))
 
 - Commands are keyed by the wallet or reward they change, so every command for one user (or one reward) lands on the same partition of that topic and is read in the order it was published there. Sending a `reward` envelope to `wallet.commands` raises `TopicKeyError`.
 - Results are keyed by `transaction_id` for stable transaction affinity within each topic. Kafka does not provide ordering across `wallet.results` and `catalog.results`; the Coordinator validates workflow step and causation before applying a result.
-- Every topic above also has `<topic>.retry`, with the same key and partition count and consumed by `<group>.retry`, and `<topic>.dlq`, with 1 partition and no consumer group. LM-024 ([#26](https://github.com/sonalilonkar1/LedgerMesh/issues/26)) adds the retry and dead-letter logic that uses them.
+- Every topic above also has `<topic>.retry`, with the same key and partition count and consumed by `<group>.retry`, and `<topic>.dlq`, with 1 partition and no consumer group. [Retries, timeouts and dead letters](#retries-timeouts-and-dead-letters-lm-024) describes how LM-024 uses them.
 - Retry topics preserve the original message key and partition count, but they are independent Kafka topics and therefore do not preserve ordering relative to the main topic. LM-024 and LM-026 must handle delayed and out-of-order retries explicitly.
 
 **Kafka orders messages only within one partition of one topic.** A key gives stable partition affinity and ordering only within each individual topic partition. There is no order:
@@ -91,7 +95,174 @@ What it does **not** guarantee:
 - **Causal order across concurrent transactions.** Outbox ids are assigned when a row is inserted, not when it commits. If transaction A gets id 10 and transaction B gets id 11, and B commits first, id 11 is published before id 10.
 - **Order across different keys or topics.** Kafka only orders messages within one partition.
 
-Strict per-aggregate and per-workflow ordering is therefore enforced by the receiver, using `aggregate_version`, `workflow_step` and `causation_id` (LM-026, [#28](https://github.com/sonalilonkar1/LedgerMesh/issues/28)).
+Strict per-aggregate and per-workflow ordering is therefore enforced by the receiver, using `aggregate_version`, `workflow_step` and `causation_id` (LM-026, [#28](https://github.com/sonalilonkar1/LedgerMesh/issues/28)), as described in the next section.
+
+## Out-of-order messages (LM-026)
+
+Three wrappers check a message before its handler runs. Each wraps an ordinary handler and runs inside the same database transaction as the inbox row, so the check, the business change and the replies commit together.
+
+| Wrapper | Used by | Orders by |
+|---|---|---|
+| `in_version_order` | consumers of owner-emitted events, such as the Audit Ledger | `aggregate_version` per aggregate |
+| `in_workflow_order` | participants: Wallet and Catalog command consumers | `workflow_step` per transaction |
+| `matching_workflow_step` | the Coordinator's result consumer | the step and command each transaction is waiting for |
+
+Per ADR-001, commands carry `aggregate_version: null` and are never ordered by version. Only events from the aggregate's owner are.
+
+All three, with `Expectation` and the error types, are exported from `ledgermesh_messaging`.
+
+### Events: `in_version_order`
+
+```python
+handler = in_version_order(record_event, consumer="audit-ledger")
+```
+
+Each consumer stores the latest version it applied for each aggregate in `aggregate_versions`.
+
+| Incoming version | Outcome |
+|---|---|
+| at or below the latest | **stale**: ignored, recorded in the inbox |
+| the next version | **applied**, and becomes the latest |
+| further ahead | **future**: raises `FutureEventError`, which is retried and dead-lettered after `max_attempts` |
+
+An event with no version raises `MissingVersionError` and is dead-lettered. An event with no `causation_id` raises `MissingCausationError` before its version is checked (see [Causation](#causation-and-malformed-messages)).
+
+### Participants: `in_workflow_order`
+
+```python
+handler = in_workflow_order(handle_wallet_command, consumer="wallet-saga", on_stale=recorded_result)
+```
+
+A participant sees only its own steps of a transaction, so gaps between steps are normal. A compensation can also arrive before the forward command it cancels (ADR-001 section 7.1), so a participant cannot wait for missing steps. Instead it stores the highest step it has applied per transaction in `workflow_steps`:
+
+- A **higher step** is applied, gaps included.
+- A step **at or below** it is **stale** and never applied. Examples: a `wallet.deduct_points` arriving after its `wallet.refund_points`, or the same command resent with a new `event_id`.
+
+A stale command runs `on_stale` instead of the handler. Its writes and replies commit with the inbox row, so the service can return its recorded result or the deterministic cancelled result of a compensation tombstone. The tombstone itself is service logic (LM-020, LM-021). By default a stale command is only logged and recorded.
+
+### Coordinator: `matching_workflow_step`
+
+```python
+async def waiting_for(session, envelope):
+    saga = await load_saga_for_update(session, envelope.transaction_id)
+    if saga is None or saga.is_terminal:
+        return None
+    return Expectation(step=saga.current_step, causation_id=saga.current_command_id)
+
+
+handler = matching_workflow_step(apply_result, expectation=waiting_for)
+```
+
+The Coordinator knows from its own state which step each transaction is waiting for and which command it sent for it. The lookup reads that state inside the same transaction and should lock the row.
+
+| Incoming result | Outcome |
+|---|---|
+| the awaited step, caused by the awaited command | **applied** |
+| an earlier step | **stale**: ignored, recorded in the inbox |
+| the awaited step, but caused by another command | **wrong cause**: ignored, for example a reply to an earlier attempt |
+| a later step | **future**: raises `FutureStepError`, which is retried and then dead-lettered (ADR-001 section 7) |
+| a finished or unknown transaction (lookup returns `None`) | **ignored** (terminal-state rule, ADR-001 section 10) |
+
+### Causation and malformed messages
+
+`causation_id` may be null only for a transaction's **root** message. Which messages a consumer can receive as a root depends on its role, so each wrapper applies one shared rule (`require_causation`) with an explicit `root_step`:
+
+| Wrapper | Root policy | A message without `causation_id` is accepted only if |
+|---|---|---|
+| `in_workflow_order` | `root_step = first_step` (default 1) | it is exactly at `first_step`: the transaction's first command |
+| `matching_workflow_step` | no roots | never. A result always answers a command, so this holds at every step, including step 1 |
+| `in_version_order` | no roots by default; pass `root_step=` to allow one | `root_step` is set and the event's `workflow_step` is exactly `root_step` |
+
+The root step is exact. A message *before* the root step can't be a root either, so without a cause it is dead-lettered like any other malformed message. It never reaches `on_stale`, and never touches version or step state.
+
+The rule runs before any state is read or written. A message that breaks it raises `MissingCausationError`, a `PermanentError`, so `InboxConsumer` **dead-letters** it. It is malformed rather than stale, so it is never applied and never recorded in the inbox as ignored. A message without `workflow_step` raises `MissingWorkflowStepError`, and is dead-lettered the same way.
+
+Ignored messages are logged with their `transaction_id`, `event_id`, step and causation, and recorded in the inbox. A redelivery is then a plain duplicate.
+
+### Tests
+
+| Guarantee | Test |
+|---|---|
+| Events apply in version order; stale ones are ignored and recorded | `test_in_order_events_are_applied_and_the_latest_version_is_stored`, `test_older_version_is_ignored_without_running_the_handler`, `test_ignored_stale_event_is_recorded_so_redelivery_is_a_duplicate` |
+| A future event waits for its predecessor, then is dead-lettered after bounded retries | `test_future_version_succeeds_after_its_predecessor_arrives`, `test_consumer_retries_a_future_event_then_dead_letters_it` |
+| Concurrent events with one version apply once | `test_concurrent_events_with_the_same_version_apply_once` |
+| A late forward command after its compensation is not applied, and `on_stale` can reply | `test_late_forward_command_after_its_compensation_is_not_applied`, `test_stale_command_runs_on_stale_and_publishes_its_reply` |
+| A command resent with a new `event_id`, or delivered concurrently, applies once | `test_same_step_resent_with_a_new_event_id_is_not_applied_twice`, `test_concurrent_commands_for_one_step_apply_once` |
+| The Coordinator applies only the awaited result | `test_coordinator_applies_the_awaited_result`, `test_coordinator_ignores_a_result_for_an_earlier_step`, `test_coordinator_ignores_a_result_caused_by_a_different_command` |
+| A future result waits for its step, then is dead-lettered | `test_coordinator_defers_a_future_result_until_its_step`, `test_coordinator_dead_letters_a_result_that_never_becomes_current` |
+| Results for finished transactions are ignored | `test_coordinator_ignores_results_for_finished_transactions` |
+| Only a participant's root command may lack `causation_id` | `test_root_command_may_have_no_causation`, `test_later_command_without_causation_is_rejected`, `test_participant_accepts_an_uncaused_command_exactly_at_first_step`, `test_uncaused_command_below_first_step_is_dead_lettered_before_on_stale`, `test_caused_command_below_first_step_is_still_treated_as_stale`, `test_participant_dead_letters_a_later_command_without_causation` |
+| A Coordinator result without `causation_id` is dead-lettered at every step, before any state lookup | `test_coordinator_dead_letters_a_result_without_causation_at_any_step`, `test_coordinator_rejects_an_uncaused_result_before_looking_up_state` |
+| An event without `causation_id` is dead-lettered, not applied or recorded; `root_step` opts in to root events | `test_event_without_causation_is_dead_lettered_not_applied`, `test_uncaused_event_is_rejected_even_when_it_would_be_stale`, `test_root_event_may_omit_causation_when_the_consumer_allows_roots`, `test_uncaused_event_exactly_at_the_root_step_is_accepted`, `test_uncaused_event_below_the_root_step_is_dead_lettered`, `test_non_root_event_needs_causation_even_when_roots_are_allowed` |
+| Messages without a version or workflow step are dead-lettered | `test_message_without_a_workflow_step_is_dead_lettered`, `test_consumer_dead_letters_an_event_without_a_version` |
+
+## Retries, timeouts and dead letters (LM-024)
+
+Every service worker passes a `FailureRouter` to its `InboxConsumer`s. A failing message then moves through three tiers:
+
+| Tier | When | What happens |
+|---|---|---|
+| In-process attempts | `TransientError`, a database `OperationalError`, or a handler running longer than `handler_timeout_seconds` | Retried `attempts` times with exponential `backoff_seconds`. A timed-out attempt is cancelled and its transaction rolled back |
+| Retry topic | the in-process attempts ran out | The **original value and key** are republished to `<topic>.retry`, with `lm-retry-count`, `lm-not-before-ms`, `lm-last-error` and the original topic/partition/offset. A second consumer (group `<group>.retry`) reads it once it is due. The main partition is not blocked |
+| Dead-letter topic | `redeliveries` trips through the retry topic failed, or at once for an invalid envelope or a `PermanentError` | Published to `<topic>.dlq` with the reason headers below, and logged at error level |
+
+Because the message value is never rewritten, **retries keep the `event_id` and `transaction_id`**. Both consumers use the same inbox name, so a retry of a message that did commit is reported as a duplicate, not applied twice.
+
+```python
+policy = RetryPolicy.from_env()          # LM_RETRY_* overrides, validated at startup
+router = FailureRouter(producer, consumer="wallet-saga", policy=policy)
+main = InboxConsumer(consumer, sessions, name="wallet-saga", handler=handler, router=router)
+retries = InboxConsumer(
+    create_retry_consumer(bootstrap, WALLET_COMMANDS),
+    sessions, name="wallet-saga", handler=handler, router=router,
+)
+```
+
+### Configuration
+
+| Setting | Variable | Default |
+|---|---|---|
+| In-process attempts | `LM_RETRY_ATTEMPTS` | 3 |
+| Backoff between attempts (doubles) | `LM_RETRY_BACKOFF_SECONDS` | 0.2 |
+| Trips through the retry topic | `LM_RETRY_REDELIVERIES` | 5 |
+| Delay before a redelivery (doubles) | `LM_RETRY_REDELIVERY_DELAY_SECONDS` | 5 |
+| Cap on any wait | `LM_RETRY_MAX_DELAY_SECONDS` | 60 |
+| Handler timeout per attempt | `LM_RETRY_HANDLER_TIMEOUT_SECONDS` | 30 |
+
+An invalid value stops the worker at startup. Keep `LM_RETRY_MAX_DELAY_SECONDS` well below Kafka's `max.poll.interval.ms` (300 s), because the retry consumer waits for a message's due time between polls. Messages in one retry partition are processed in order, so a long delay can hold back shorter ones behind it.
+
+### Dead-letter reasons
+
+| Header | Meaning |
+|---|---|
+| `lm-dlq-reason` | `invalid_envelope`, `permanent_error` or `retries_exhausted` |
+| `lm-dlq-error` | the final error (`repr`, at most 1000 characters) |
+| `lm-last-error` | the error that sent it to the retry topic, if it went there |
+| `lm-dlq-consumer` | the consumer group that gave up |
+| `lm-dlq-failed-at` | when, in UTC |
+| `lm-retry-count` | how many retry-topic trips it had |
+| `lm-original-topic` / `-partition` / `-offset` | where it was first read |
+
+To see them:
+
+```bash
+uv run ledgermesh-dlq wallet.commands.dlq
+uv run ledgermesh-dlq wallet.commands.dlq --limit 20 --json
+```
+
+It reads the topic from the beginning without joining a consumer group, so it never moves anyone's offsets. Each line shows the reason, the consumer, the retry count, the event type, `event_id` and `transaction_id`, the original position and the error.
+
+### Tests
+
+| Guarantee | Test |
+|---|---|
+| Retry count, backoff and timeout are configurable and validated | `test_policy_reads_every_setting_from_the_environment`, `test_invalid_settings_fail_at_startup`, `test_backoff_and_redelivery_delay_double_up_to_the_cap` |
+| Retries keep the original bytes, event and transaction ids, and first position | `test_first_retry_republishes_the_original_bytes_to_the_retry_topic`, `test_later_retries_keep_the_original_position_and_count_up` |
+| Exhausted messages reach the source topic's DLQ | `test_exhausted_redeliveries_go_to_the_source_topics_dlq`, `test_every_main_and_retry_topic_routes_to_its_own_retry_and_dlq`, `test_a_message_that_keeps_failing_ends_on_the_dlq_with_its_reason` |
+| A retried message applies once on the retry consumer | `test_exhausted_attempts_move_to_the_retry_topic_and_apply_there` |
+| A slow handler times out, rolls back and is retried | `test_a_handler_that_exceeds_the_timeout_is_retried_not_applied` |
+| Retry consumers wait until a message is due, and stop cleanly | `test_the_retry_consumer_waits_until_a_message_is_due`, `test_stopping_while_waiting_does_not_process_the_message` |
+| The reason is recorded and readable | `test_dead_letter_headers_record_reason_error_consumer_and_time`, `test_describe_shows_reason_ids_and_origin_of_a_dead_letter`, `test_describe_handles_an_invalid_envelope` |
 
 ## Duplicate replay is opt-in
 
@@ -120,7 +291,7 @@ alembic revision --autogenerate -m "Add inbox and outbox tables"
 alembic upgrade head
 ```
 
-Check that the generated migration creates both tables and the partial index `ix_outbox_unpublished`.
+Check that the generated migration creates both tables and the partial index `ix_outbox_unpublished`. The metadata also contains the LM-026 tables `aggregate_versions` and `workflow_steps`. They are created by the same migration, and are only written by consumers that use the ordering wrappers.
 
 This PR adds no service migrations because no services exist yet. Each service adds its migration when it starts using the library, using the migration setup from LM-005 ([#7](https://github.com/sonalilonkar1/LedgerMesh/issues/7)): Wallet in LM-020 ([#22](https://github.com/sonalilonkar1/LedgerMesh/issues/22)), Catalog in LM-021 ([#23](https://github.com/sonalilonkar1/LedgerMesh/issues/23)), and the Coordinator with LM-022 ([#24](https://github.com/sonalilonkar1/LedgerMesh/issues/24)).
 
@@ -166,6 +337,31 @@ GitHub Actions runs the full suite, including the PostgreSQL and Kafka integrati
 ## Not yet included
 
 - `EventEnvelope` is provisional until the shared contracts from LM-004 exist.
-- Dead-letter topics and retry topics come with LM-024. Until then `on_dead_letter` defaults to re-raising, which stops the consumer instead of skipping a message.
-- Ordering and causation checks (`aggregate_version`, `workflow_step`) come with LM-026.
 - Trace propagation: `headers` are carried through, and LM-033 will fill in `traceparent`.
+
+## Worker metrics (LM-029)
+
+Each long-running worker exposes a Prometheus text endpoint at `/metrics`.
+Defaults bind to `127.0.0.1` so the endpoint is not exposed on the network:
+
+| Worker | Default port | Port override |
+|---|---:|---|
+| Wallet Saga | 9101 | `WALLET_METRICS_PORT` |
+| Catalog Saga | 9102 | `CATALOG_METRICS_PORT` |
+| Coordinator Saga | 9103 | `COORDINATOR_METRICS_PORT` |
+| Audit Ledger consumer | 9104 | `AUDIT_LEDGER_METRICS_PORT` |
+
+Set `LEDGERMESH_METRICS_HOST=0.0.0.0` only when a container/network scraper
+needs access, and restrict that port to trusted monitoring traffic. The
+process-local counters are:
+
+- `ledgermesh_inbox_duplicate_deliveries_total{consumer}` increments after a
+  duplicate inbox claim commits;
+- `ledgermesh_saga_rejections_total{consumer,service,reason}` increments when
+  a Wallet deduction rejection or Catalog reservation rejection and its outbox
+  reply commit. Catalog release rejections are compensation failures and are
+  intentionally excluded from this business-rejection counter.
+
+Rolled-back attempts are not counted. The duplicate-delivery database tests
+scrape this endpoint and assert the counter deltas produced by concurrent
+deliveries; they do not maintain simulated test-only metrics.
