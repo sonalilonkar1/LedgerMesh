@@ -48,6 +48,31 @@ Measurements, explicit scenario checks, and automatic per-test checks are
 recorded in `artifacts/2pc-integration.json`. JUnit results are written to
 `artifacts/2pc-integration.xml`; CI retains both for 14 days.
 
+## Competing redemptions (LM-045)
+
+`test_2pc_competing.py` and `test_saga_competing.py` release 8 redemptions at
+the same moment (a thread barrier) against real PostgreSQL and check how many
+win and that the losers leave no trace:
+
+| Race | Shared resource | Expected in both modes |
+|---|---|---|
+| Same user, balance for 2, one reward per redemption | Wallet balance | exactly 2 succeed, balance 0 |
+| Last unit of one reward | Catalog stock | exactly 1 succeeds, stock 0, losers refunded |
+| One reward with enough stock and balance | nothing scarce | all 8 succeed |
+
+The last row is a strict `xfail` in 2PC: the Catalog prepare votes NO when the
+Coordinator-quoted reward version is stale, so only one redemption of a reward
+wins per round (tracked in #108). The Saga passes it.
+
+The Saga tests keep the real Wallet, Catalog and Coordinator handlers and
+databases but replace Kafka with an in-process pump, so each round of messages is
+delivered concurrently and the run is self-contained.
+
+Each test runs for seeds 1, 2 and 3 (`pytest -k "same_user and 2"`). A seed fixes
+the submission order only; the interleaving after the barrier is decided by the
+OS scheduler and PostgreSQL, so failures report every outcome instead of relying
+on replay.
+
 To use a different PostgreSQL server:
 
 ```bash
