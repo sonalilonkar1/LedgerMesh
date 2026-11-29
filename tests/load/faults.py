@@ -3,9 +3,17 @@
 A fault is something we break on purpose while the load runs. Each one has a
 trigger and a cleanup, both done with Docker Compose against the local stack.
 
-    kill   docker compose kill <service>   -> docker compose start <service>
+    kill   docker compose kill <service>   -> docker compose up -d --no-deps <service>
     pause  docker compose pause <service>  -> docker compose unpause <service>
-    stop   docker compose stop <service>   -> docker compose start <service>
+    stop   docker compose stop <service>   -> docker compose up -d --no-deps <service>
+
+A killed or stopped service is restarted with ``--no-deps``: ``docker compose
+start`` would wait for the service's dependencies (Kafka, its database) to be
+healthy, so restarting the Wallet while a Kafka fault is active would fail. A
+cleanup that still fails is retried until the recovery timeout.
+
+The stack is found the way ``docker compose`` finds it, so a stack started with
+``-p <name>`` needs ``COMPOSE_PROJECT_NAME=<name>`` in the environment.
 
 ``kill`` is a crash, ``pause`` freezes the process so callers time out, and
 ``stop`` is a clean shutdown. A fault is written as ``kind:target@start+length``,
@@ -34,15 +42,17 @@ from pathlib import Path
 REPO_ROOT = Path(__file__).resolve().parents[2]
 COMPOSE = ["docker", "compose", "-f", str(REPO_ROOT / "infra" / "compose.yaml")]
 
-# fault kind -> (docker compose action that causes it, action that undoes it)
+RESTART = ("up", "-d", "--no-deps", "--no-build")
+# fault kind -> (docker compose command that causes it, command that undoes it)
 KINDS = {
-    "kill": ("kill", "start"),
-    "pause": ("pause", "unpause"),
-    "stop": ("stop", "start"),
+    "kill": (("kill",), RESTART),
+    "pause": (("pause",), ("unpause",)),
+    "stop": (("stop",), RESTART),
 }
 HEALTH_PORTS = {"coordinator": 8000, "wallet": 8001, "catalog": 8002, "audit-ledger": 8003}
 TARGETS = (*HEALTH_PORTS, "kafka")
 RECOVERY_TIMEOUT_SECONDS = 60.0
+CLEANUP_RETRY_SECONDS = 2.0
 
 
 class FaultError(ValueError):
@@ -114,9 +124,9 @@ def validate_schedule(specs: list[FaultSpec]) -> None:
                 )
 
 
-def compose(action: str, target: str) -> None:
+def compose(command: tuple[str, ...], target: str) -> None:
     subprocess.run(
-        [*COMPOSE, action, target], check=True, capture_output=True, text=True, timeout=120
+        [*COMPOSE, *command, target], check=True, capture_output=True, text=True, timeout=120
     )
 
 
@@ -174,8 +184,19 @@ def seconds_until_healthy(target: str) -> float | None:
 class FaultRunner:
     """Runs scheduled faults on background threads and logs every step."""
 
-    def __init__(self, specs: list[FaultSpec], log_path: Path, load_started_at: float) -> None:
+    def __init__(
+        self,
+        specs: list[FaultSpec],
+        log_path: Path,
+        load_started_at: float,
+        run_id: str = "run",
+    ) -> None:
         self.specs = specs
+        # A stable id per fault, written on every line, so a fault can be matched
+        # with the LM-032 service logs (``fault_id``) and across runs.
+        self.fault_ids = {
+            spec: f"{run_id}-{index}-{spec.kind}-{spec.target}" for index, spec in enumerate(specs)
+        }
         self.log_path = log_path
         self.t0 = load_started_at  # epoch seconds when the load began
         self.problems: list[str] = []  # anything that makes the experiment invalid
@@ -203,6 +224,7 @@ class FaultRunner:
             "time": datetime.fromtimestamp(now, UTC).isoformat(timespec="milliseconds"),
             "offset_seconds": round(now - self.t0, 3),
             "event": event,
+            "fault_id": self.fault_ids[spec],
             "fault": str(spec),
             **details,
         }
@@ -262,22 +284,32 @@ class FaultRunner:
 
     def _clean(self, spec: FaultSpec, *, after_failed_inject: bool) -> None:
         issued = self._offset()
-        try:
-            cleanup(spec.kind, spec.target)
-        except (subprocess.SubprocessError, OSError) as error:
-            self._record(
-                "cleanup",
-                spec,
-                ok=False,
-                issued_offset_seconds=issued,
-                after_failed_inject=after_failed_inject,
-                error=_describe(error),
-            )
-            # After a failed inject the service was probably untouched, so "not
-            # paused" style errors are expected there and are not a problem.
-            if not after_failed_inject:
-                self._problem(f"{spec} could not be cleaned up: {_describe(error)}")
-            return
+        begin = time.monotonic()
+        attempts = 0
+        while True:
+            attempts += 1
+            try:
+                cleanup(spec.kind, spec.target)
+                break
+            except (subprocess.SubprocessError, OSError) as error:
+                # After a failed inject the service was probably untouched, so "not
+                # paused" style errors are expected there and are not a problem.
+                out_of_time = time.monotonic() - begin >= RECOVERY_TIMEOUT_SECONDS
+                if after_failed_inject or out_of_time:
+                    self._record(
+                        "cleanup",
+                        spec,
+                        ok=False,
+                        attempts=attempts,
+                        issued_offset_seconds=issued,
+                        after_failed_inject=after_failed_inject,
+                        error=_describe(error),
+                    )
+                    if not after_failed_inject:
+                        self._problem(f"{spec} could not be cleaned up: {_describe(error)}")
+                    return
+                # Something it depends on may still be down (another fault); try again.
+                time.sleep(CLEANUP_RETRY_SECONDS)
         # The service counts as recovered once it is ready again (/health answers,
         # or Docker reports Kafka healthy), which can be seconds after the cleanup
         # command returns.
@@ -287,6 +319,7 @@ class FaultRunner:
             "cleanup",
             spec,
             ok=True,
+            attempts=attempts,
             issued_offset_seconds=issued,
             after_failed_inject=after_failed_inject,
             healthy_after_seconds=healthy,

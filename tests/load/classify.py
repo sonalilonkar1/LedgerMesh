@@ -14,3 +14,13 @@ def connection_never_established(error: BaseException | None) -> bool:
         return False
     text = repr(error)
     return "NewConnectionError" in text or "ConnectTimeout" in text
+
+
+def think_time_range(text: str) -> tuple[float, float]:
+    """``0.2-0.6`` -> (0.2, 0.6); a single number means a fixed wait."""
+    low, _, high = text.partition("-")
+    low_seconds = float(low)
+    high_seconds = float(high) if high else low_seconds
+    if low_seconds < 0 or high_seconds < low_seconds:
+        raise ValueError(f"--think-time must be min-max with 0 <= min <= max, got {text!r}")
+    return low_seconds, high_seconds

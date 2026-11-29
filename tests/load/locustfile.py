@@ -6,33 +6,37 @@ coordination mode and the concurrency are chosen when the run starts:
     uv run locust -f tests/load/locustfile.py --headless \
         --mode two_phase_commit --users 20 --spawn-rate 20 --run-time 30s
 
-``--users`` is the concurrency: how many virtual users send requests at once.
-Reset the data first (``LEDGERMESH_ENV=local make db-baseline``) so every run
-starts from the same balances and inventory.
+``--users`` is the concurrency: how many virtual users send requests at once,
+and ``--think-time`` (seconds, ``min-max``) is how long each user waits between
+redemptions. Reset the data first (``LEDGERMESH_ENV=local make db-baseline``)
+so every run starts from the same balances and inventory.
 
 The workload only submits and drives redemptions. It records every request in
 ``submissions.jsonl`` before sending it; ``tests/load/run.py`` then checks how
 each one really ended. A crash during a request, even one that loses the
 response to a redemption the Coordinator did create, cannot hide a transaction.
 
-Saga mode is submission-only until LM-022 can drive a Saga to completion: it
-creates redemptions but nothing finishes them.
+In 2PC mode each user also calls the local-only ``execute-2pc`` endpoint. In
+Saga mode the user only creates the redemption: the Saga workers
+(``make run-coordinator-saga``, ``run-wallet-saga``, ``run-catalog-saga``) take
+it to a final state through Kafka.
 """
 
 from __future__ import annotations
 
 import json
 import os
+import random
 import sys
 import time
 import uuid
 from pathlib import Path
 
-from locust import HttpUser, between, events, task
+from locust import HttpUser, events, task
 
 # Locust loads this file by path, so make the repository root importable.
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
-from tests.load.classify import connection_never_established  # noqa: E402
+from tests.load.classify import connection_never_established, think_time_range  # noqa: E402
 
 MODES = ("two_phase_commit", "saga")
 
@@ -51,6 +55,9 @@ def add_arguments(parser) -> None:
     parser.add_argument("--mode", choices=MODES, default="two_phase_commit")
     parser.add_argument("--lm-user", default="user-alice", help="user that redeems")
     parser.add_argument("--lm-reward", default="reward-coffee", help="reward being redeemed")
+    parser.add_argument(
+        "--think-time", default="0.2-0.6", help="seconds each user waits between redemptions"
+    )
 
 
 @events.test_start.add_listener
@@ -59,8 +66,6 @@ def mark_load_start(environment, **_kwargs) -> None:
     directory = run_dir()
     if directory:
         (directory / "load_started.txt").write_text(str(time.time()))
-    if environment.parsed_options.mode == "saga":
-        print("Saga mode is submission-only: redemptions are created but nothing completes them.")
 
 
 @events.test_stop.add_listener
@@ -74,7 +79,10 @@ def save_transactions(environment, **_kwargs) -> None:
 
 class RedemptionUser(HttpUser):
     host = "http://localhost:8000"
-    wait_time = between(0.2, 0.6)
+
+    def wait_time(self) -> float:
+        low, high = think_time_range(self.environment.parsed_options.think_time)
+        return random.uniform(low, high)
 
     @task
     def redeem(self) -> None:
@@ -133,7 +141,7 @@ class RedemptionUser(HttpUser):
         if options.mode == "two_phase_commit":
             entry["execute_call"] = "not_finished"
             entry["execute_call"] = self._execute_two_phase_commit(entry["transaction_id"])
-        # Saga: nothing drives a Saga redemption yet (LM-022), so there is no
+        # Saga: the Saga workers drive the redemption from here; there is no
         # second call to make.
 
     def _execute_two_phase_commit(self, transaction_id: str) -> str:

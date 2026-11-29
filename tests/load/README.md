@@ -12,12 +12,28 @@ make infra-up
 LEDGERMESH_ENV=local uv run python -m tests.load.run --mode two_phase_commit --users 20 --run-time 30s
 ```
 
+Saga mode also needs the Kafka topics (once per fresh Kafka) and the three Saga
+workers, each in its own terminal. Without the topics the workers exit at startup:
+
+```bash
+uv run ledgermesh-topics
+make run-coordinator-saga
+make run-wallet-saga
+make run-catalog-saga
+LEDGERMESH_ENV=local uv run python -m tests.load.run --mode saga --users 20 --run-time 30s
+```
+
+Before anything else the run checks that every service answers `/health`, that
+Kafka is healthy, and in Saga mode that each Saga worker answers on its metrics
+port (9101 to 9103). If one is missing it stops and says which.
+
 | Option | Meaning |
 |---|---|
 | `--mode` | `two_phase_commit` or `saga` |
 | `--users` | Concurrent virtual users (the concurrency) |
 | `--run-time` | How long to apply load, for example `30s` or `2m` |
 | `--settle-timeout` | How long to wait afterwards for transactions to reach a final state (default `30s`) |
+| `--think-time` | Seconds each user waits between redemptions, `min-max` (default `0.2-0.6`) |
 | `--fault` | A scheduled fault; repeat the option for several (see below) |
 | `--lm-user`, `--lm-reward` | Who redeems what (default `user-alice`, `reward-coffee`) |
 | `--no-reset` | Skip the database reset |
@@ -29,34 +45,68 @@ unless you set `LEDGERMESH_ENV=local` (or `test`) yourself, and it refuses if an
 database URL, including a `<SERVICE>_DATABASE_URL` override, points at another
 machine. Use `--no-reset` to run against whatever data is there.
 
+It also refuses while a 2PC participant still holds a PREPARED transaction,
+which a fault run can leave behind: the reset would block on its locks, and wiping
+the Coordinator would erase what recovery needs. It waits up to 30 seconds for
+recovery to finish them first; otherwise use `make db-prepared-list` and
+`make db-prepared-clean`. The reset itself is stopped after 120 seconds and its
+error output is shown.
+
 ### Workloads
 
 - **2PC** (`full_2pc_execution`): each user creates a redemption and then calls
   the local-only `execute-2pc` endpoint.
-- **Saga** (`submission_only`): redemptions are created but nothing completes them
-  until LM-022 is merged, so Saga results are not comparable with 2PC yet.
+- **Saga** (`saga_via_workers`): each user creates a redemption; the Saga workers
+  take it to `COMPLETED`, `FAILED` or `COMPENSATED` through Kafka.
+
+Both modes are settled and checked the same way, so their results are comparable.
 
 ### Exit status
 
-`0` is a valid run and `2` means the experiment itself went wrong, for example a
-fault could not be injected, was cut short, or a service never became healthy
-again. `run.json` then has `"valid": false` and lists the reasons. Request
-failures caused by a fault that did run are expected and do not change the status.
+`0` is a valid run and `2` means the run cannot be trusted. That happens when:
+
+- the experiment itself went wrong: a fault could not be injected, was cut short,
+  could not be cleaned up, or a service never became healthy again;
+- the starting balance and stock could not be read;
+- a transaction never reached a final state within `--settle-timeout`;
+- the invariant checker found a violation, or could not run.
+
+`run.json` then has `"valid": false` and lists the reasons. Request failures
+caused by a fault that did run are expected and do not change the status.
+
+### Invariant check
+
+After settlement the run executes the LM-031 checker
+(`tests/integration/invariants.py`, INV-01 to INV-07) over all four databases, as
+ADR-001 §11 requires for every controlled experiment. `invariant_violations` in
+`run.json` lists what it found (`null` if it could not run). Any violation makes
+the run invalid even if every request looked successful.
 
 ## Faults
 
 A fault is written `kind:target@start+length`:
 
 ```bash
-LEDGERMESH_ENV=local uv run python -m tests.load.run --mode two_phase_commit --users 20 --run-time 30s \
+LEDGERMESH_ENV=local uv run python -m tests.load.run --mode two_phase_commit \
+    --users 5 --think-time 1-2 --run-time 60s \
     --fault pause:wallet@10s+5s \
-    --fault kill:coordinator@20s+4s
+    --fault kill:coordinator@25s+4s
 ```
+
+Pace the load so redemptions can still succeed when a fault fires. The default
+wallet and reward allow 100 successes; 20 users with the default think time use
+them up in a few seconds, and every later fault only meets requests that would be
+rejected anyway. Five users waiting 1 to 2 seconds keep committing for about a
+minute. If every possible success was submitted before the first fault, the run
+adds a warning to `warnings` in `run.json`.
 
 `start` is measured from the moment the load begins. Cleanup always runs, even
 if the run fails, is interrupted, or the injection command itself fails or times
-out (the service may already have been affected). Two faults on the same service
-may not overlap in the schedule. Because a command such as `stop` can run longer
+out (the service may already have been affected). A killed or stopped service is
+restarted with `docker compose up -d --no-deps`, so it comes back even while a
+fault on Kafka or another dependency is still active; a cleanup that fails anyway
+is retried until the 60-second recovery timeout, and then makes the run invalid.
+Two faults on the same service may not overlap in the schedule. Because a command such as `stop` can run longer
 than planned, the runner also allows only one fault at a time per service, from
 injection until the service is healthy again; a later fault that would start
 earlier than that is skipped and the run is marked invalid.
@@ -67,11 +117,15 @@ six seconds to become ready after `docker compose start`.
 
 | Kind | Trigger | Cleanup | Simulates |
 |---|---|---|---|
-| `kill` | `docker compose kill` | `docker compose start` | Crash |
+| `kill` | `docker compose kill` | `docker compose up -d --no-deps` | Crash |
 | `pause` | `docker compose pause` | `docker compose unpause` | Hang, callers time out |
-| `stop` | `docker compose stop` | `docker compose start` | Clean shutdown |
+| `stop` | `docker compose stop` | `docker compose up -d --no-deps` | Clean shutdown |
 
-Targets: `coordinator`, `wallet`, `catalog`, `audit-ledger`, `kafka`.
+Targets: `coordinator`, `wallet`, `catalog`, `audit-ledger`, `kafka`. The Saga
+workers run on the host, not in Compose, so they are not fault targets yet.
+
+The commands find the stack the way `docker compose` does. If you started it
+with `-p <name>`, set `COMPOSE_PROJECT_NAME=<name>` for the run as well.
 
 To cause or undo one by hand:
 
@@ -87,7 +141,7 @@ timestamp, the mode, the user count and a random suffix.
 
 | File | Contents |
 |---|---|
-| `run.json` | Settings, validity and problems, starting balances, git commit, times, final outcomes |
+| `run.json` | Settings, validity, problems and warnings, starting balances, git commit, times, final outcomes, invariant violations |
 | `submissions.jsonl` | One line per redemption request sent, with how creation ended and the final state |
 | `faults.jsonl` | One line per fault step, with offsets from the load start |
 | `locust_stats.csv`, `locust_stats_history.csv` | Request counts and latency |
@@ -118,12 +172,16 @@ single deadline for all of this work, including each individual request.
 Latency: the Locust CSV files give request latency, including the `execute 2PC`
 call, which is the work of one 2PC redemption. The run does not store a
 per-transaction completion time, because polling happens after the load and would
-only measure how long the run lasted. End-to-end latency for Saga needs the
-terminal state to be observed during the workload, which has to wait for LM-022.
+only measure how long the run lasted. End-to-end Saga latency needs the terminal
+state to be observed during the workload; that is left for LM-036.
 
 In `faults.jsonl`, `issued_offset_seconds` is when the command was sent and
-`offset_seconds` is when it finished. On cleanup, `healthy_after_seconds` is how
-long the service took to answer `/health` again.
+`offset_seconds` is when it finished. On cleanup, `attempts` is how many tries the
+cleanup command needed and `healthy_after_seconds` is how long the service took to
+answer `/health` again. Every line has a `fault_id`
+(`<run-id>-<index>-<kind>-<target>`) that names the fault across runs; tagging the
+affected services' own logs with it (`LEDGERMESH_FAULT_ID`, LM-032) is left for
+LM-036.
 
 ## Reading the results
 
@@ -139,5 +197,5 @@ long the service took to answer `/health` again.
 ## Not yet covered
 
 Network latency and cut connections (Toxiproxy), duplicate and out-of-order
-events, scenario runs for competing redemptions (LM-045), and Saga outcomes
-(needs LM-022).
+events, faults on the Saga workers, and a Locust scenario for competing
+redemptions (LM-045).
