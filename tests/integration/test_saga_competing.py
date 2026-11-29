@@ -6,8 +6,8 @@ keep the real handlers and databases but replace Kafka with a small in-process
 pump: it reads every service's outbox, hands each message to the right handler
 and carries the replies back to the Coordinator. All messages of one round are
 delivered at the same moment, so the Wallet and Catalog really do see racing
-commands. The delivery order is shuffled from a fixed seed so a failing seed can
-be replayed.
+commands. The seed shuffles the delivery order of each round; it does not fix the
+interleaving after that (see ``races.SEEDS``).
 """
 
 from __future__ import annotations
@@ -45,23 +45,25 @@ from services.coordinator.app.saga import (
 )
 from services.wallet.app.repository import PostgresWalletRepository
 from services.wallet.app.saga import WalletSagaHandler
+from tests.integration.races import (
+    POINT_COST,
+    SEEDS,
+    add_rewards,
+    balance,
+    inventory,
+    set_balance,
+    set_stock,
+)
 from tests.integration.test_2pc_atomicity import (  # noqa: F401  (harness is a fixture)
     Harness,
     assert_zero_violations,
     harness,
 )
-from tests.integration.test_2pc_competing import (
-    POINT_COST,
-    SEEDS,
-    balance,
-    inventory,
-    set_resources,
-)
 
 pytestmark = [pytest.mark.database, pytest.mark.integration]
 
-TERMINAL = {"COMPLETED", "FAILED", "COMPENSATED"}
 MAX_ROUNDS = 30
+RACERS = 8
 
 
 class CatalogQuotes:
@@ -165,18 +167,18 @@ class SagaPump:
         raise AssertionError(f"the Saga did not settle within {MAX_ROUNDS} rounds")
 
 
-def create_sagas(harness: Harness, count: int) -> list:
+def create_sagas(harness: Harness, reward_ids: list[str]) -> list:
     return [
         harness.coordinator.create(
             f"saga-race-{uuid4()}",
             CreateRedemptionRequest(
                 user_id="user-funded",
-                reward_id="reward-stocked",
+                reward_id=reward_id,
                 quantity=1,
                 coordination_mode="saga",
             ),
         ).transaction_id
-        for _ in range(count)
+        for reward_id in reward_ids
     ]
 
 
@@ -189,20 +191,10 @@ def final_statuses(harness: Harness) -> Counter:
         )
 
 
-def race(harness: Harness, urls: dict[str, str], redemptions_count: int, seed: int) -> Counter:
-    create_sagas(harness, redemptions_count)
+def race(harness: Harness, urls: dict[str, str], reward_ids: list[str], seed: int) -> Counter:
+    create_sagas(harness, reward_ids)
     SagaPump(harness, urls, seed).run()
     return final_statuses(harness)
-
-
-def assert_saga_safety(harness: Harness, outcomes: Counter, *, points: int, stock: int) -> None:
-    """Every Saga ended, and the money and stock add up to the winners alone."""
-    assert set(outcomes) <= TERMINAL, f"a Saga did not reach a final state: {outcomes}"
-    winners = outcomes["COMPLETED"]
-    assert winners * POINT_COST <= points, f"overspent: {outcomes}"
-    assert winners <= stock, f"oversold: {outcomes}"
-    assert balance(harness) == points - winners * POINT_COST, f"losers left a charge: {outcomes}"
-    assert inventory(harness) == stock - winners, f"losers left a reservation: {outcomes}"
 
 
 @pytest.mark.parametrize("seed", SEEDS)
@@ -210,13 +202,14 @@ def test_saga_same_user_race_succeeds_exactly_as_often_as_the_balance_allows(
     harness: Harness, service_databases, lm017_report, seed: int
 ):
     affordable = 2
-    points, stock = affordable * POINT_COST, 10
-    set_resources(harness, points=points, inventory=stock)
+    set_balance(harness, affordable * POINT_COST)
+    reward_ids = add_rewards(harness, RACERS)
 
-    outcomes = race(harness, service_databases.urls, 8, seed)
+    outcomes = race(harness, service_databases.urls, reward_ids, seed)
 
-    assert outcomes["COMPLETED"] == affordable, outcomes
-    assert_saga_safety(harness, outcomes, points=points, stock=stock)
+    assert outcomes == Counter({"COMPLETED": affordable, "FAILED": RACERS - affordable})
+    assert balance(harness) == 0, outcomes
+    assert inventory(harness, reward_ids) == 10 * RACERS - affordable, outcomes
     assert_zero_violations(harness, lm017_report, f"saga same-user race seed {seed}")
 
 
@@ -224,11 +217,28 @@ def test_saga_same_user_race_succeeds_exactly_as_often_as_the_balance_allows(
 def test_saga_last_unit_race_has_exactly_one_winner(
     harness: Harness, service_databases, lm017_report, seed: int
 ):
-    points, stock = 1_000, 1
-    set_resources(harness, points=points, inventory=stock)
+    set_balance(harness, 1_000)
+    set_stock(harness, 1)
 
-    outcomes = race(harness, service_databases.urls, 8, seed)
+    outcomes = race(harness, service_databases.urls, ["reward-stocked"] * RACERS, seed)
 
-    assert outcomes["COMPLETED"] == 1, outcomes
-    assert_saga_safety(harness, outcomes, points=points, stock=stock)
+    assert outcomes == Counter({"COMPLETED": 1, "COMPENSATED": RACERS - 1})
+    assert balance(harness) == 1_000 - POINT_COST, outcomes  # every loser was refunded
+    assert inventory(harness) == 0, outcomes
     assert_zero_violations(harness, lm017_report, f"saga last-unit race seed {seed}")
+
+
+@pytest.mark.parametrize("seed", SEEDS)
+def test_saga_same_reward_race_with_enough_stock_and_balance_lets_every_redemption_succeed(
+    harness: Harness, service_databases, lm017_report, seed: int
+):
+    """The Saga counterpart of the 2PC same-reward xfail: here every redemption wins."""
+    set_balance(harness, 1_000)
+    set_stock(harness, 10)
+
+    outcomes = race(harness, service_databases.urls, ["reward-stocked"] * RACERS, seed)
+
+    assert outcomes == Counter({"COMPLETED": RACERS})
+    assert balance(harness) == 1_000 - RACERS * POINT_COST, outcomes
+    assert inventory(harness) == 10 - RACERS, outcomes
+    assert_zero_violations(harness, lm017_report, f"saga same-reward race seed {seed}")
