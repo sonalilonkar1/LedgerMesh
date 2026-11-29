@@ -1,4 +1,9 @@
-"""Persist Coordinator transition events from Kafka in the Audit Ledger."""
+"""Persist Coordinator transition events from Kafka in the Audit Ledger.
+
+Failures (LM-024): transient errors are retried in process, then through
+``redemption.events.retry`` (read by a second consumer), then parked on
+``redemption.events.dlq`` with the reason. Limits come from ``LM_RETRY_*``.
+"""
 
 from __future__ import annotations
 
@@ -9,18 +14,32 @@ import signal
 
 from ledgermesh_messaging import (
     REDEMPTION_EVENTS,
+    FailureRouter,
     InboxConsumer,
     PermanentError,
+    RetryPolicy,
     create_consumer,
     create_producer,
-    dead_letter_topic,
+    create_retry_consumer,
+    in_version_order,
+    start_metrics_server,
 )
+from ledgermesh_messaging.logs import configure_logging
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
 
-from services.audit_ledger.app.repository import PostgresAuditRepository, database_url, get_engine
+from services.audit_ledger.app.repository import (
+    PostgresAuditRepository,
+    database_url,
+    get_engine,
+)
 
 logger = logging.getLogger(__name__)
-DEAD_LETTER_TOPIC = dead_letter_topic(REDEMPTION_EVENTS).name
+CONSUMER_GROUP = REDEMPTION_EVENTS.consumer_group
+SUPPORTED_EVENT_TYPES = {
+    "coordinator.transitioned",
+    "redemption.committed",
+    "redemption.aborted",
+}
 
 
 class AuditEventHandler:
@@ -28,61 +47,79 @@ class AuditEventHandler:
         self.repository = repository
 
     async def __call__(self, session: AsyncSession, envelope):
-        if envelope.event_type != "coordinator.transitioned":
+        if envelope.event_type not in SUPPORTED_EVENT_TYPES:
             raise PermanentError(f"unsupported audit event {envelope.event_type}")
         await session.run_sync(
             lambda sync: self.repository.append(envelope, connection=sync.connection())
         )
+        # InboxConsumer has already bound the event and transaction context.
+        logger.info(
+            "audit event recorded",
+            extra={"state": envelope.payload.get("to_status")},
+        )
         return []
 
 
-async def publish_dead_letter(producer, record, error: Exception) -> None:
-    logger.error("dead-lettering audit event at offset %s: %r", record.offset, error)
-    await producer.send_and_wait(
-        DEAD_LETTER_TOPIC,
-        value=record.value,
-        key=record.key,
-        headers=[("error", repr(error)[:1000].encode())],
+def ordered_audit_handler(repository: PostgresAuditRepository):
+    """Order Saga transition events; 2PC publishes only one terminal outcome."""
+    append = AuditEventHandler(repository)
+    ordered_saga = in_version_order(
+        append,
+        consumer=CONSUMER_GROUP,
+        first_version=0,
+        root_step=0,
     )
+
+    async def handle(session, envelope):
+        # Saga publishes every transition (including the version-zero root),
+        # so gaps must be deferred. 2PC currently publishes only its terminal
+        # outcome; requiring intermediate versions that it never emits would
+        # strand every 2PC audit event on the retry topic.
+        if envelope.payload.get("coordination_mode") == "two_phase_commit":
+            return await append(session, envelope)
+        return await ordered_saga(session, envelope)
+
+    return handle
+
+
+def bootstrap_servers() -> str:
+    return os.environ.get("KAFKA_BOOTSTRAP_SERVERS", "localhost:29092")
 
 
 async def run(stop: asyncio.Event) -> None:
+    policy = RetryPolicy.from_env()
     engine = create_async_engine(database_url(), pool_pre_ping=True)
     sessions = async_sessionmaker(engine, expire_on_commit=False)
-    consumer = create_consumer(
-        os.environ.get("KAFKA_BOOTSTRAP_SERVERS", "localhost:29092"),
-        REDEMPTION_EVENTS.consumer_group,
-        REDEMPTION_EVENTS.name,
-    )
-    producer = create_producer(os.environ.get("KAFKA_BOOTSTRAP_SERVERS", "localhost:29092"))
+    consumer = create_consumer(bootstrap_servers(), CONSUMER_GROUP, REDEMPTION_EVENTS.name)
+    retry_consumer = create_retry_consumer(bootstrap_servers(), REDEMPTION_EVENTS)
+    producer = create_producer(bootstrap_servers())
     attempted = []
+    metrics = start_metrics_server("audit-ledger", 9104)
     try:
-        for client in (producer, consumer):
+        for client in (producer, consumer, retry_consumer):
             attempted.append(client)
             await client.start()
 
-        async def dead_letter(record, error: Exception) -> None:
-            await publish_dead_letter(producer, record, error)
-
-        inbox = InboxConsumer(
-            consumer,
-            sessions,
-            name=REDEMPTION_EVENTS.consumer_group,
-            handler=AuditEventHandler(PostgresAuditRepository(get_engine())),
-            on_dead_letter=dead_letter,
+        router = FailureRouter(producer, consumer=CONSUMER_GROUP, policy=policy)
+        handler = ordered_audit_handler(PostgresAuditRepository(get_engine()))
+        # Both consumers share the inbox name, so a retried event is still a duplicate.
+        inbox, retries = (
+            InboxConsumer(source, sessions, name=CONSUMER_GROUP, handler=handler, router=router)
+            for source in (consumer, retry_consumer)
         )
-        await inbox.run(stop)
+        await asyncio.gather(inbox.run(stop), retries.run(stop))
     finally:
         for client in reversed(attempted):
             try:
                 await client.stop()
             except Exception:
                 logger.exception("failed to stop %s during shutdown", type(client).__name__)
+        metrics.close()
         await engine.dispose()
 
 
 def main() -> None:
-    logging.basicConfig(level=logging.INFO)
+    configure_logging("audit-ledger")
 
     async def serve() -> None:
         stop = asyncio.Event()

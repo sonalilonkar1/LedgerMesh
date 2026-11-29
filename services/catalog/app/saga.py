@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import logging
 from dataclasses import dataclass
 from typing import Any
 
@@ -10,6 +11,7 @@ from ledgermesh_messaging import (
     EventEnvelope,
     OutgoingMessage,
     PermanentError,
+    TransientError,
 )
 from sqlalchemy import Connection, select
 from sqlalchemy.dialects.postgresql import insert as postgresql_insert
@@ -17,12 +19,15 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from services.catalog.app.db.schema import catalog_saga_outcomes, reservations
 from services.catalog.app.errors import (
+    ConcurrentUpdateConflict,
     InsufficientInventory,
     InvalidReservationTransition,
     ReservationConflict,
     RewardNotFound,
 )
 from services.catalog.app.repository import PostgresCatalogRepository
+
+logger = logging.getLogger(__name__)
 
 RESERVE_INVENTORY = "catalog.reserve_inventory"
 RELEASE_INVENTORY = "catalog.release_inventory"
@@ -35,6 +40,14 @@ RESERVE_STEP = 3
 
 class InvalidCommand(PermanentError):
     """The command is malformed or reuses an existing command identity."""
+
+
+class ContendedReward(TransientError):
+    """Every optimistic attempt lost to concurrent changes (LM-028).
+
+    Nothing was applied and no outcome was stored, so the command is retried:
+    first in process, then through the retry topic (LM-024).
+    """
 
 
 @dataclass(frozen=True)
@@ -103,6 +116,16 @@ class CatalogSagaHandler:
     ) -> list[OutgoingMessage]:
         command = parse_command(envelope)
         reply = await session.run_sync(lambda sync: self.apply(sync.connection(), command))
+        # The command's ids are already bound by InboxConsumer (LM-032).
+        logger.info(
+            "%s answered with %s",
+            envelope.event_type,
+            reply.event_type,
+            extra={
+                "state": reply.payload.get("outcome") or reply.payload.get("reason"),
+                "result_event_id": reply.event_id,
+            },
+        )
         return [CATALOG_RESULTS.message(reply)]
 
     def apply(self, connection: Connection, command: CatalogCommand) -> EventEnvelope:
@@ -200,6 +223,8 @@ class CatalogSagaHandler:
             return self._reserve_rejected(command, "conflict", error.detail)
         except InvalidReservationTransition as error:
             return self._reserve_rejected(command, "conflict", error.detail)
+        except ConcurrentUpdateConflict as error:
+            raise ContendedReward(error.detail) from error
 
         return result_envelope(
             command,
@@ -229,6 +254,8 @@ class CatalogSagaHandler:
             return self._release_rejected(command, "conflict", error.detail)
         except InvalidReservationTransition as error:
             return self._release_rejected(command, "invalid_state", error.detail)
+        except ConcurrentUpdateConflict as error:
+            raise ContendedReward(error.detail) from error
 
         outcome = (
             "cancelled_before_reservation"
