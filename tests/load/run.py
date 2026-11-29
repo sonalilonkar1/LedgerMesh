@@ -12,18 +12,24 @@ several). This pauses the Wallet from second 10 to second 15 of the load:
     LEDGERMESH_ENV=local uv run python -m tests.load.run \
         --mode two_phase_commit --users 20 --run-time 30s --fault pause:wallet@10s+5s
 
+Saga mode also needs the three Saga workers running on this machine
+(``make run-coordinator-saga``, ``make run-wallet-saga``, ``make run-catalog-saga``).
+
 Each run:
 
-1. checks that the Coordinator is reachable and every database is local,
+1. checks that every service (and, for Saga, every Saga worker) is up, that every
+   database is local, and that no participant still holds a PREPARED transaction,
 2. resets every database to the seed data, so runs start from the same state,
 3. runs the Locust workload and any scheduled faults,
 4. waits for the accepted transactions to settle and records how each one ended,
-5. saves the settings, statistics, per-transaction results and fault timing to
-   ``artifacts/load/<run-id>/`` (the artifacts folder is not committed).
+5. runs the LM-031 invariant checker over all four databases (ADR-001 §11),
+6. saves the settings, statistics, per-transaction results, invariant results and
+   fault timing to ``artifacts/load/<run-id>/`` (the artifacts folder is not committed).
 
 The exit status is 0 for a valid run. It is 2 when the experiment itself went
-wrong (for example a fault could not be injected or a service never recovered).
-Request failures caused by a fault that did run are expected and are not errors.
+wrong (for example a fault could not be injected or a service never recovered),
+when a transaction never settled, or when any invariant is violated. Request
+failures caused by a fault that did run are expected and are not errors.
 """
 
 from __future__ import annotations
@@ -46,11 +52,13 @@ from urllib.parse import urlsplit
 from sqlalchemy import create_engine, text
 
 from infra.scripts.db import SAFE_ENVIRONMENTS, SERVICES, database_url
+from tests.integration.invariants import check_project_invariants
 from tests.load.faults import (
     TARGETS,
     FaultError,
     FaultRunner,
     FaultSpec,
+    is_ready,
     parse_seconds,
     validate_schedule,
 )
@@ -64,7 +72,13 @@ CATALOG_URL = "http://localhost:8002"
 LOAD_START_TIMEOUT_SECONDS = 60.0
 POLL_WORKERS = 8
 LOCAL_HOSTS = {"localhost", "127.0.0.1", "::1"}
+# Must match the final states the LM-031 checker (tests/integration/invariants.py) uses.
 TERMINAL_STATUSES = {"COMMITTED", "ABORTED", "COMPLETED", "FAILED", "COMPENSATED"}
+# Saga workers run on the host and serve /metrics on these ports (LM-029).
+SAGA_WORKERS = {"coordinator": 9103, "wallet": 9101, "catalog": 9102}
+RESET_TIMEOUT_SECONDS = 120.0
+PREPARED_DRAIN_SECONDS = 30.0
+WORKLOADS = {"two_phase_commit": "full_2pc_execution", "saga": "saga_via_workers"}
 
 
 def utc_now() -> str:
@@ -92,9 +106,33 @@ def fetch_json(url: str, timeout: float = 3.0) -> dict | None:
         return None
 
 
-def require_coordinator() -> None:
-    if fetch_json(f"{COORDINATOR_URL}/health") is None:
-        sys.exit(f"Coordinator is not reachable at {COORDINATOR_URL}. Run: make infra-up")
+def worker_is_up(port: int) -> bool:
+    try:
+        with urllib.request.urlopen(f"http://127.0.0.1:{port}/metrics", timeout=2):
+            return True
+    except (urllib.error.URLError, TimeoutError, ConnectionError):
+        return False
+
+
+def not_ready(mode: str) -> list[str]:
+    """Every service (and Saga worker) the run needs that is not up right now."""
+    missing = [target for target in TARGETS if not is_ready(target)]
+    if mode == "saga":
+        missing += [
+            f"{service} saga worker (:{port})"
+            for service, port in SAGA_WORKERS.items()
+            if not worker_is_up(port)
+        ]
+    return missing
+
+
+def require_stack(mode: str) -> None:
+    missing = not_ready(mode)
+    if missing:
+        hint = "make infra-up"
+        if mode == "saga":
+            hint += ", then make run-coordinator-saga, run-wallet-saga and run-catalog-saga"
+        sys.exit(f"Not ready: {', '.join(missing)}. Start them first ({hint}).")
 
 
 def require_safe_reset() -> None:
@@ -119,16 +157,61 @@ def require_safe_reset() -> None:
             )
 
 
+def prepared_transactions() -> dict[str, int]:
+    """PREPARED transactions still held in each service database."""
+    counts = {}
+    for service in SERVICES:
+        engine = create_engine(database_url(service))
+        try:
+            with engine.connect() as connection:
+                counts[service] = connection.scalar(
+                    text(
+                        "select count(*) from pg_prepared_xacts where database = current_database()"
+                    )
+                )
+        finally:
+            engine.dispose()
+    return {service: count for service, count in counts.items() if count}
+
+
+def require_no_prepared_transactions() -> None:
+    """Refuse to reset while a 2PC participant still holds a PREPARED transaction.
+
+    A fault run can leave one behind. It holds row locks, so the reset would block
+    on it forever, and wiping the Coordinator would erase what recovery needs to
+    finish it. Recovery normally drains them within seconds, so wait a little first.
+    """
+    deadline = time.monotonic() + PREPARED_DRAIN_SECONDS
+    while (held := prepared_transactions()) and time.monotonic() < deadline:
+        time.sleep(1.0)
+    if held:
+        listed = ", ".join(f"{service}={count}" for service, count in held.items())
+        sys.exit(
+            f"Refusing to reset: PREPARED transactions are still held ({listed}) after "
+            f"{PREPARED_DRAIN_SECONDS:g}s. Let Coordinator recovery finish them, or inspect "
+            "with `make db-prepared-list` and clear with `make db-prepared-clean`."
+        )
+
+
 def reset_data() -> None:
     # The seed script repeats the LEDGERMESH_ENV check; the environment is passed
     # through unchanged so that check stays in force.
-    subprocess.run(
-        [sys.executable, "-m", "infra.scripts.seed", "baseline"],
-        cwd=REPO_ROOT,
-        check=True,
-        stdout=subprocess.DEVNULL,
-        stderr=subprocess.DEVNULL,
-    )
+    try:
+        subprocess.run(
+            [sys.executable, "-m", "infra.scripts.seed", "baseline"],
+            cwd=REPO_ROOT,
+            check=True,
+            capture_output=True,
+            text=True,
+            timeout=RESET_TIMEOUT_SECONDS,
+        )
+    except subprocess.TimeoutExpired:
+        sys.exit(
+            f"The database reset did not finish within {RESET_TIMEOUT_SECONDS:g}s; something "
+            "is holding a lock. Check `make db-prepared-list` and open connections."
+        )
+    except subprocess.CalledProcessError as error:
+        sys.exit(f"The database reset failed:\n{(error.stderr or error.stdout).strip()[-2000:]}")
 
 
 def starting_state(user_id: str, reward_id: str) -> dict | None:
@@ -267,6 +350,92 @@ def resolve_transactions(run_dir: Path, timeout: float) -> tuple[Counter, Counte
     return outcomes, unresolved, creations
 
 
+def service_engines() -> dict:
+    """Engines for the four service databases; only local databases are allowed."""
+    engines = {}
+    for service in SERVICES:
+        url = database_url(service)
+        if urlsplit(url).hostname not in LOCAL_HOSTS:
+            for engine in engines.values():
+                engine.dispose()
+            raise RuntimeError(f"{service} database is not on this machine")
+        engines[service] = create_engine(url)
+    return engines
+
+
+def invariant_violations() -> list[str]:
+    """Run the LM-031 checker over all four databases (ADR-001 §11)."""
+    engines = service_engines()
+    try:
+        return list(check_project_invariants(engines).violations)
+    finally:
+        for engine in engines.values():
+            engine.dispose()
+
+
+def settle_and_check(run_dir: Path, timeout: float) -> tuple[dict, list[str]]:
+    """Settle every transaction, then check invariants. Returns results and problems."""
+    final, stuck, creations = resolve_transactions(run_dir, timeout)
+    problems = []
+    if creations["unknown"]:
+        problems.append(
+            f"{creations['unknown']} requests got no response and could not be resolved"
+        )
+    if stuck:
+        problems.append(f"{sum(stuck.values())} transactions never settled: {dict(stuck)}")
+    try:
+        violations = invariant_violations()
+    except Exception as error:  # an unreachable database means nothing was verified
+        violations = None
+        problems.append(f"the invariant checker could not run: {error}")
+    for violation in violations or []:
+        problems.append(f"invariant violated: {violation}")
+    results = {
+        "submissions": dict(creations),
+        "final_outcomes": dict(final),
+        "unresolved": dict(stuck),
+        "invariant_violations": violations,
+    }
+    return results, problems
+
+
+def load_started_at(run_dir: Path) -> float | None:
+    try:
+        return float((run_dir / "load_started.txt").read_text())
+    except (OSError, ValueError):
+        return None
+
+
+def sold_out_before_first_fault(
+    run_dir: Path, faults: list[FaultSpec], initial_state: dict | None
+) -> str | None:
+    """Warn when every possible success was submitted before any fault began.
+
+    Then the faults only hit requests that were going to be rejected anyway, so the
+    run says nothing about how a fault affects a redemption that could succeed.
+    """
+    path = run_dir / "submissions.jsonl"
+    t0 = load_started_at(run_dir)
+    if not faults or not initial_state or t0 is None or not path.exists():
+        return None
+    first_fault = t0 + min(fault.start for fault in faults)
+    rows = [json.loads(line) for line in path.read_text().splitlines() if line]
+    early_successes = sum(
+        1
+        for row in rows
+        if row.get("final_status") in ("COMMITTED", "COMPLETED")
+        and row["submitted_at"] < first_fault
+    )
+    limit = initial_state["max_successful_redemptions"]
+    if early_successes >= limit:
+        return (
+            f"all {limit} possible successful redemptions were submitted before the first "
+            "fault, so no fault hit a redemption that could succeed; use fewer users, a "
+            "longer --think-time, or start the faults earlier"
+        )
+    return None
+
+
 def parse_faults(texts: list[str]) -> list[FaultSpec]:
     try:
         faults = [FaultSpec.parse(text) for text in texts]
@@ -286,6 +455,9 @@ def main() -> None:
     parser.add_argument("--lm-user", default="user-alice")
     parser.add_argument("--lm-reward", default="reward-coffee")
     parser.add_argument(
+        "--think-time", default="0.2-0.6", help="seconds each user waits, min-max (0.2-0.6)"
+    )
+    parser.add_argument(
         "--fault",
         action="append",
         default=[],
@@ -298,9 +470,10 @@ def main() -> None:
 
     faults = parse_faults(args.fault)
     settle_timeout = parse_seconds(args.settle_timeout)
-    require_coordinator()
+    require_stack(args.mode)
     if not args.no_reset:
         require_safe_reset()
+        require_no_prepared_transactions()
 
     run_id = make_run_id(args.mode, args.users)
     run_dir = args.out / run_id
@@ -332,6 +505,8 @@ def main() -> None:
         args.lm_user,
         "--lm-reward",
         args.lm_reward,
+        "--think-time",
+        args.think_time,
         "--csv",
         str(run_dir / "locust"),
         # Failed requests are expected while a fault is active; they are reported
@@ -344,14 +519,16 @@ def main() -> None:
     )
 
     problems: list[str] = []
+    if initial_state is None:
+        problems.append("the starting balance and stock could not be read")
     runner: FaultRunner | None = None
     try:
         if faults:
-            load_started_at = wait_for_load_start(run_dir, locust)
-            if load_started_at is None:
+            started = wait_for_load_start(run_dir, locust)
+            if started is None:
                 problems.append("faults were requested but the load never started")
             else:
-                runner = FaultRunner(faults, run_dir / "faults.jsonl", load_started_at)
+                runner = FaultRunner(faults, run_dir / "faults.jsonl", started, run_id)
                 runner.start()
         locust_exit_code = locust.wait()
     except KeyboardInterrupt:
@@ -368,28 +545,26 @@ def main() -> None:
     if locust_exit_code != 0:
         problems.append(f"Locust exited with status {locust_exit_code}")
 
-    outcomes: dict | None = None
-    unresolved: dict | None = None
-    submissions: dict | None = None
-    if args.mode == "two_phase_commit":
-        print(f"Waiting up to {args.settle_timeout} for transactions to settle...")
-        final, stuck, creations = resolve_transactions(run_dir, settle_timeout)
-        outcomes, unresolved, submissions = dict(final), dict(stuck), dict(creations)
-        if creations["unknown"]:
-            problems.append(
-                f"{creations['unknown']} requests got no response and could not be resolved"
-            )
-    # Saga redemptions are only submitted until LM-022 can drive them.
-    workload = "full_2pc_execution" if args.mode == "two_phase_commit" else "submission_only"
+    print(f"Waiting up to {args.settle_timeout} for transactions to settle...")
+    results, settle_problems = settle_and_check(run_dir, settle_timeout)
+    problems.extend(settle_problems)
+    warnings = [
+        warning
+        for warning in [sold_out_before_first_fault(run_dir, faults, initial_state)]
+        if warning
+    ]
+    workload = WORKLOADS[args.mode]
 
     summary = {
         "run_id": run_id,
         "valid": not problems,
         "problems": problems,
+        "warnings": warnings,
         "mode": args.mode,
         "workload": workload,
         "users": args.users,
         "spawn_rate": args.spawn_rate or args.users,
+        "think_time": args.think_time,
         "run_time": args.run_time,
         "user_id": args.lm_user,
         "reward_id": args.lm_reward,
@@ -400,17 +575,18 @@ def main() -> None:
         "started_at": started_at,
         "finished_at": finished_at,
         "locust_exit_code": locust_exit_code,
-        "submissions": submissions,
-        "final_outcomes": outcomes,
-        "unresolved": unresolved,
+        **results,
     }
     (run_dir / "run.json").write_text(json.dumps(summary, indent=2))
 
     print(f"\nWorkload: {workload}")
-    if outcomes is not None:
-        print(f"Requests sent, by how creation ended: {submissions}")
-        print(f"Final outcomes: {outcomes}")
-        print(f"Unresolved after {args.settle_timeout}: {unresolved}")
+    print(f"Requests sent, by how creation ended: {results['submissions']}")
+    print(f"Final outcomes: {results['final_outcomes']}")
+    print(f"Unresolved after {args.settle_timeout}: {results['unresolved']}")
+    violations = results["invariant_violations"]
+    print(f"Invariant violations: {'not checked' if violations is None else len(violations)}")
+    for warning in warnings:
+        print(f"WARNING: {warning}")
     if problems:
         print("RUN INVALID:\n  - " + "\n  - ".join(problems))
     print(f"Saved run {run_id} to {run_dir}")
