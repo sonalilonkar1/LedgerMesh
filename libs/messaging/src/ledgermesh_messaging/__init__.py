@@ -12,6 +12,7 @@ from .logs import (
     log_context,
     log_fault_injected,
 )
+from .metrics import MetricsServer, render_metrics, start_metrics_server
 from .outbox import OutgoingMessage, enqueue
 from .publisher import BatchResult, OutboxPublisher
 from .retry import (
@@ -96,6 +97,7 @@ __all__ = [
     "MissingCausationError",
     "MissingVersionError",
     "MissingWorkflowStepError",
+    "MetricsServer",
     "OutboxPublisher",
     "OutgoingMessage",
     "PermanentError",
@@ -141,6 +143,8 @@ __all__ = [
     "record_transition_on_span",
     "require_causation",
     "retry_topic",
+    "render_metrics",
+    "start_metrics_server",
     "trace_engine",
     "trace_headers",
     "use_trace_context",
