@@ -25,7 +25,8 @@ LEDGERMESH_ENV=local uv run python -m tests.load.run --mode saga --users 20 --ru
 
 Before anything else the run checks that every service answers `/health`, that
 Kafka is healthy, and in Saga mode that each Saga worker answers on its metrics
-port (9101 to 9103). If one is missing it stops and says which.
+port (Wallet 9101, Catalog 9102, Coordinator 9103, or `<SERVICE>_METRICS_PORT` if you
+set it for the worker). If one is missing it stops and says which.
 
 | Option | Meaning |
 |---|---|
