@@ -74,8 +74,19 @@ POLL_WORKERS = 8
 LOCAL_HOSTS = {"localhost", "127.0.0.1", "::1"}
 # Must match the final states the LM-031 checker (tests/integration/invariants.py) uses.
 TERMINAL_STATUSES = {"COMMITTED", "ABORTED", "COMPLETED", "FAILED", "COMPENSATED"}
-# Saga workers run on the host and serve /metrics on these ports (LM-029).
+# Saga workers run on the host and serve /metrics (LM-029). These are the workers'
+# default ports; each worker reads <SERVICE>_METRICS_PORT, and so does this check.
+# test_saga_worker_ports_match_the_workers fails if a worker's default changes.
 SAGA_WORKERS = {"coordinator": 9103, "wallet": 9101, "catalog": 9102}
+
+
+def saga_worker_ports() -> dict[str, int]:
+    return {
+        service: int(os.environ.get(f"{service.upper()}_METRICS_PORT", default))
+        for service, default in SAGA_WORKERS.items()
+    }
+
+
 RESET_TIMEOUT_SECONDS = 120.0
 PREPARED_DRAIN_SECONDS = 30.0
 WORKLOADS = {"two_phase_commit": "full_2pc_execution", "saga": "saga_via_workers"}
@@ -120,7 +131,7 @@ def not_ready(mode: str) -> list[str]:
     if mode == "saga":
         missing += [
             f"{service} saga worker (:{port})"
-            for service, port in SAGA_WORKERS.items()
+            for service, port in saga_worker_ports().items()
             if not worker_is_up(port)
         ]
     return missing

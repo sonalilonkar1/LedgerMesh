@@ -1,6 +1,7 @@
 """Tests for run validity: invariants, preflight, reset safety, recovery (LM-035)."""
 
 import json
+import re
 import subprocess
 import time
 from collections import Counter
@@ -87,6 +88,29 @@ def test_saga_preflight_also_needs_the_saga_workers(monkeypatch):
     assert run_module.not_ready("saga") == ["wallet saga worker (:9101)"]
     with pytest.raises(SystemExit, match="run-wallet-saga"):
         run_module.require_stack("saga")
+
+
+def test_saga_worker_ports_match_the_workers():
+    """The preflight must probe the port each worker really serves /metrics on."""
+    for service, port in run_module.SAGA_WORKERS.items():
+        source = (run_module.REPO_ROOT / f"services/{service}/app/saga_worker.py").read_text()
+        served = re.search(r"start_metrics_server\([^)]*?(\d{4,5})\)", source)
+        assert served, f"no start_metrics_server call in the {service} saga worker"
+        assert int(served.group(1)) == port, f"{service} saga worker serves {served.group(1)}"
+
+
+def test_a_missing_coordinator_worker_fails_saga_preflight(monkeypatch):
+    coordinator_port = run_module.SAGA_WORKERS["coordinator"]
+    monkeypatch.setattr(run_module, "is_ready", lambda target: True)
+    monkeypatch.setattr(run_module, "worker_is_up", lambda port: port != coordinator_port)
+    assert run_module.not_ready("saga") == [f"coordinator saga worker (:{coordinator_port})"]
+    with pytest.raises(SystemExit, match="coordinator saga worker"):
+        run_module.require_stack("saga")
+
+
+def test_worker_ports_follow_the_workers_own_override(monkeypatch):
+    monkeypatch.setenv("COORDINATOR_METRICS_PORT", "9200")
+    assert run_module.saga_worker_ports()["coordinator"] == 9200
 
 
 # --- reset safety ------------------------------------------------------------------
