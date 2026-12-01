@@ -240,7 +240,7 @@ bash infra/staging/ci/remote.sh deploy <sha> --actor <your GitHub login>   # pro
 bash infra/staging/ci/remote.sh status --expect <sha>
 ```
 
-Add `--no-promote` to promote later with `remote.sh promote <sha>`. `GCP_PROJECT_ID`, `GCP_ZONE` and `STAGING_VM_NAME` (or `--project`, `--zone`, `--vm`) select the VM; the defaults are `deven-cloud-lab`, `us-west1-b` and `ledgermesh-staging`.
+Add `--no-promote` to promote later with `remote.sh promote <sha>`. `GCP_PROJECT_ID`, `GCP_ZONE` and `STAGING_VM_NAME` (or `--project`, `--zone`, `--vm`) select the VM; the defaults are `ledgermesh-staging`, `us-west1-b` and `ledgermesh-staging`.
 
 `stack.sh` can still be run directly on the VM (`sudo bash /opt/ledgermesh/staging/stack.sh …`, §5 and §7), but `stack.sh up` does not write release records, so the next failed deploy would not know about it. Prefer `deploy.sh`.
 

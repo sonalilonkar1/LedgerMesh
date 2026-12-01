@@ -329,7 +329,7 @@ def remote(tmp_path):
                 "bash",
                 str(CI / "remote.sh"),
                 "--project",
-                "deven-cloud-lab",
+                "ledgermesh-staging",
                 "--zone",
                 "us-west1-b",
                 *args,
@@ -382,7 +382,7 @@ def test_remote_deploy_uploads_that_commits_bundle_over_iap(remote):
     assert [call[:2] for call in calls] == [["compute", "scp"], ["compute", "ssh"]]
     for call in calls:
         assert "--tunnel-through-iap" in call
-        assert call[call.index("--project") + 1] == "deven-cloud-lab"
+        assert call[call.index("--project") + 1] == "ledgermesh-staging"
         assert call[call.index("--zone") + 1] == "us-west1-b"
         assert call[call.index("--ssh-key-expire-after") + 1] == "1h"
     (ran,) = sudo
