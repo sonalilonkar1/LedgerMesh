@@ -4,10 +4,11 @@ Staging is a single Google Compute Engine VM that runs the LedgerMesh images wit
 
 | | |
 |---|---|
-| **URL** | **Pending provisioning.** It will be `https://<static-ip-with-dashes>.sslip.io`; `provision.sh up` and `provision.sh status` print it. Record it here, in the README and in the GitHub `staging` environment's `STAGING_URL` variable. |
-| Project, region, zone | `deven-cloud-lab`, `us-west1`, `us-west1-b` |
+| **URL** | **https://34-83-5-88.sslip.io** (static IP `34.83.5.88`; `provision.sh status` prints it). The same value is in the README and in the GitHub `staging` environment's `STAGING_URL` variable. |
+| Project, region, zone | `ledgermesh-staging`, `us-west1`, `us-west1-b` |
 | VM | `ledgermesh-staging`, `e2-standard-4`, Debian 12, `linux/amd64` |
 | Data | Disk `ledgermesh-data`, mounted at `/var/lib/ledgermesh`, snapshot daily, 7-day retention |
+| Budget | **Not created yet.** The person who provisioned it has no access to the project's billing account, so step 10 of `provision.sh up` failed. A billing-account admin should create the 50 USD budget (§3, step 10) in the console. |
 | Files | `infra/staging/` (Compose file, Caddyfile and scripts) |
 
 Every commit on `main` whose images are published is deployed automatically (LM-049, [§4](#4-deploy-and-roll-back)), smoke-tested through the public URL by the hosted smoke suite (LM-050), and rolled back automatically if anything fails. This runbook covers provisioning, deployment, rollback and operating the environment by hand.
@@ -83,7 +84,7 @@ Caddy (`infra/staging/Caddyfile`) forwards only these routes. Everything else, i
 
 ```bash
 gcloud auth login
-gcloud config set project deven-cloud-lab
+gcloud config set project ledgermesh-staging
 
 # 1. See every command first. Nothing runs.
 make staging-provision-dry-run
@@ -262,14 +263,14 @@ $S verify workers        # the four consumers stay running with no restarts for 
 From your laptop:
 
 ```bash
-URL=https://<ip-with-dashes>.sslip.io
+URL=https://34-83-5-88.sslip.io
 curl -fsS "$URL/health"
 for s in coordinator wallet catalog audit-ledger; do curl -fsS "$URL/health/$s"; echo; done
 curl -s -o /dev/null -w '%{http_code}\n' "$URL/internal/v1/2pc/in-doubt"   # 404
 curl -s -o /dev/null -w '%{http_code}\n' -X POST "$URL/wallet/v1/wallets/x/deductions"  # 404
 
 # Nothing but 80 and 443 answers from the internet (22 is IAP-only).
-IP=<static ip>
+IP=34.83.5.88
 for p in 22 5432 8000 8001 8002 8003 9092 19092 29092 2019; do
   nc -z -w 3 "$IP" "$p" && echo "OPEN $p (unexpected)" || echo "closed $p"
 done
@@ -420,12 +421,12 @@ Creating an environment needs repository admin. **Sonali** creates it under **Se
 | Name | `staging` |
 | Deployment branches and tags | **Selected branches and tags**, one rule: `main` |
 | Required reviewers | None (deploys from `main` are automatic) |
-| Variable `STAGING_URL` | `https://<ip-with-dashes>.sslip.io` (from `provision.sh status`) |
-| Variable `GCP_PROJECT_ID` | `deven-cloud-lab` |
+| Variable `STAGING_URL` | `https://34-83-5-88.sslip.io` (from `provision.sh status`) |
+| Variable `GCP_PROJECT_ID` | `ledgermesh-staging` |
 | Variable `GCP_ZONE` | `us-west1-b` |
 | Variable `STAGING_VM_NAME` | `ledgermesh-staging` |
-| Variable `GCP_WORKLOAD_IDENTITY_PROVIDER` | `projects/<project number>/locations/global/workloadIdentityPools/github/providers/ledgermesh-github` (printed by `bootstrap-wif.sh`) |
-| Variable `GCP_DEPLOY_SERVICE_ACCOUNT` | `ledgermesh-deployer@deven-cloud-lab.iam.gserviceaccount.com` |
+| Variable `GCP_WORKLOAD_IDENTITY_PROVIDER` | `projects/618161215720/locations/global/workloadIdentityPools/github/providers/ledgermesh-github` (printed by `bootstrap-wif.sh`) |
+| Variable `GCP_DEPLOY_SERVICE_ACCOUNT` | `ledgermesh-deployer@ledgermesh-staging.iam.gserviceaccount.com` |
 | Secrets | None. The workflow authenticates with OIDC; database passwords stay in Secret Manager. Add `GHCR_READ_TOKEN` only if the packages become private. |
 
 `bootstrap-wif.sh` creates the Workload Identity pool `github` and provider `ledgermesh-github`. The provider only accepts GitHub tokens whose claims match exactly:
@@ -448,11 +449,11 @@ How the LM-049 workflows use the environment:
 ## 13. Teardown
 
 ```bash
-bash infra/staging/provision.sh teardown --dry-run --confirm deven-cloud-lab \
+bash infra/staging/provision.sh teardown --dry-run --confirm ledgermesh-staging \
   --billing-account <BILLING_ACCOUNT_ID> --admin-member user:<email> ...
-bash infra/staging/provision.sh teardown --confirm deven-cloud-lab \
+bash infra/staging/provision.sh teardown --confirm ledgermesh-staging \
   --billing-account <BILLING_ACCOUNT_ID> --admin-member user:<email> ...
-bash infra/staging/bootstrap-wif.sh teardown --confirm deven-cloud-lab
+bash infra/staging/bootstrap-wif.sh teardown --confirm ledgermesh-staging
 ```
 
 Teardown is safe to re-run: what is already gone, including an IAM binding someone removed by hand, is skipped. Any lookup error other than "not found" stops it with an error instead of reporting success while resources are still billed. It deletes the VM, the data disk **and all its data**, the snapshots, the snapshot schedule, the IP, firewall rules, subnet, VPC, secrets, the VM service account, the admins' project-level bindings and the budget. Take a snapshot or `pg_dump` first if anything should be kept. Deleted Workload Identity pools stay soft-deleted for 30 days. Then remove `STAGING_URL` from the GitHub environment and update this page.

@@ -121,7 +121,7 @@ def test_up_dry_run_runs_nothing_and_prints_every_create(gcloud):
     assert calls == []
     cmds = commands(result.stdout)
     assert all(cmd[0] == "gcloud" for cmd in cmds)
-    assert all(flag(cmd, "--project") == ["deven-cloud-lab"] for cmd in cmds)
+    assert all(flag(cmd, "--project") == ["ledgermesh-staging"] for cmd in cmds)
     for resource in (
         ["compute", "networks", "create"],
         ["compute", "networks", "subnets", "create"],
@@ -178,7 +178,7 @@ def test_vm_shape_disk_and_access_settings(gcloud):
     (startup,) = flag(vm, "--metadata-from-file")
     assert startup.endswith("infra/staging/vm-startup.sh")
     assert flag(vm, "--service-account") == [
-        "ledgermesh-staging-vm@deven-cloud-lab.iam.gserviceaccount.com"
+        "ledgermesh-staging-vm@ledgermesh-staging.iam.gserviceaccount.com"
     ]
 
 
@@ -199,7 +199,7 @@ def test_secrets_are_readable_only_by_the_vm_service_account_one_by_one(gcloud):
     for binding in bindings:
         assert flag(binding, "--role") == ["roles/secretmanager.secretAccessor"]
         assert flag(binding, "--member") == [
-            "serviceAccount:ledgermesh-staging-vm@deven-cloud-lab.iam.gserviceaccount.com"
+            "serviceAccount:ledgermesh-staging-vm@ledgermesh-staging.iam.gserviceaccount.com"
         ]
     # No project-wide Secret Manager role.
     assert not find(commands(result.stdout), "projects", "roles/secretmanager.secretAccessor")
@@ -211,7 +211,7 @@ def test_budget_has_three_alert_thresholds_for_this_project(gcloud):
     (budget,) = find(commands(result.stdout), "budgets", "create")
 
     assert flag(budget, "--threshold-rule") == ["percent=0.5", "percent=0.9", "percent=1.0"]
-    assert flag(budget, "--filter-projects") == ["projects/deven-cloud-lab"]
+    assert flag(budget, "--filter-projects") == ["projects/ledgermesh-staging"]
     assert flag(budget, "--billing-account") == ["000000-000000-000000"]
     assert flag(budget, "--budget-amount") == ["50USD"]
 
@@ -277,7 +277,7 @@ def test_rerun_against_existing_resources_creates_nothing(gcloud):
 def test_teardown_requires_confirmation(gcloud):
     result, calls = gcloud("provision.sh", "teardown", "--dry-run")
     assert result.returncode != 0
-    assert "--confirm deven-cloud-lab" in result.stderr
+    assert "--confirm ledgermesh-staging" in result.stderr
     assert calls == []
 
 
@@ -287,7 +287,7 @@ def test_teardown_dry_run_deletes_everything_up_created(gcloud):
         "teardown",
         "--dry-run",
         "--confirm",
-        "deven-cloud-lab",
+        "ledgermesh-staging",
         "--billing-account",
         "000000-000000-000000",
     )
@@ -310,9 +310,15 @@ def test_teardown_dry_run_deletes_everything_up_created(gcloud):
     assert "bootstrap-wif.sh teardown" in result.stdout
 
 
-TEARDOWN = ["teardown", "--confirm", "deven-cloud-lab", "--billing-account", "000000-000000-000000"]
+TEARDOWN = [
+    "teardown",
+    "--confirm",
+    "ledgermesh-staging",
+    "--billing-account",
+    "000000-000000-000000",
+]
 ADMIN = "user:admin@example.com"
-VM_SA = "serviceAccount:ledgermesh-staging-vm@deven-cloud-lab.iam.gserviceaccount.com"
+VM_SA = "serviceAccount:ledgermesh-staging-vm@ledgermesh-staging.iam.gserviceaccount.com"
 
 
 def test_up_never_adds_a_password_when_the_version_list_fails(gcloud):
@@ -424,7 +430,7 @@ def test_wif_condition_restricts_to_this_repository_main_and_staging(gcloud):
 def test_deployer_gets_least_privilege(gcloud):
     result, _ = gcloud("bootstrap-wif.sh", "--dry-run")
     cmds = commands(result.stdout)
-    deployer = "serviceAccount:ledgermesh-deployer@deven-cloud-lab.iam.gserviceaccount.com"
+    deployer = "serviceAccount:ledgermesh-deployer@ledgermesh-staging.iam.gserviceaccount.com"
 
     roles = sorted(
         flag(cmd, "--role")[0]
@@ -462,7 +468,7 @@ def test_wif_teardown_requires_confirmation(gcloud):
     result, _ = gcloud("bootstrap-wif.sh", "teardown", "--dry-run")
     assert result.returncode != 0
     result, calls = gcloud(
-        "bootstrap-wif.sh", "teardown", "--dry-run", "--confirm", "deven-cloud-lab"
+        "bootstrap-wif.sh", "teardown", "--dry-run", "--confirm", "ledgermesh-staging"
     )
     assert result.returncode == 0, result.stderr
     assert calls == []
@@ -470,12 +476,12 @@ def test_wif_teardown_requires_confirmation(gcloud):
 
 
 def test_wif_teardown_skips_bindings_that_are_already_gone(gcloud):
-    deployer = "serviceAccount:ledgermesh-deployer@deven-cloud-lab.iam.gserviceaccount.com"
+    deployer = "serviceAccount:ledgermesh-deployer@ledgermesh-staging.iam.gserviceaccount.com"
     result, calls = gcloud(
         "bootstrap-wif.sh",
         "teardown",
         "--confirm",
-        "deven-cloud-lab",
+        "ledgermesh-staging",
         present=True,
         FAKE_POLICY=f"roles/compute.viewer\t{deployer}\t",
     )
@@ -490,7 +496,7 @@ def test_wif_teardown_stops_on_a_lookup_error(gcloud):
         "bootstrap-wif.sh",
         "teardown",
         "--confirm",
-        "deven-cloud-lab",
+        "ledgermesh-staging",
         present=True,
         FAKE_FAIL="service-accounts describe",
     )
