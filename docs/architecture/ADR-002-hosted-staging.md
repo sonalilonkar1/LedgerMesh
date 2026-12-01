@@ -23,7 +23,7 @@ It must also be cheap enough for a course project, reproducible from the reposit
 | Aspect | Decision |
 |---|---|
 | Provider | Google Cloud, Compute Engine |
-| Project | `deven-cloud-lab` by default; every script takes `--project` |
+| Project | `ledgermesh-staging` by default; every script takes `--project` |
 | Region and zone | `us-west1`, `us-west1-b` |
 | Host | One `e2-standard-4` VM (4 vCPU, 16 GB), Debian 12, `linux/amd64`, Shielded VM |
 | Runtime | Docker Engine and the Compose plugin, running `infra/staging/compose.yaml` |
@@ -79,7 +79,7 @@ E2 machine types do not receive sustained-use discounts. A billing budget only s
 |---|---|
 | **Cloud Run** | Runs request-driven containers. The Saga workers and the audit consumer are long-lived Kafka consumers, there is no Kafka, and PostgreSQL would have to be Cloud SQL. Splitting the stack across several managed products costs more and is harder for a team member to inspect. |
 | **GKE Autopilot** | Workable, but a cluster plus persistent volumes for Kafka and four databases costs more than one VM for a course project, and the team would maintain Kubernetes manifests in addition to the Compose files it already has. Managed Kafka and Cloud SQL would raise the cost further, and a managed PostgreSQL service may restrict `max_prepared_transactions`. |
-| **AWS EC2** | Technically equivalent to the chosen design (one VM with Docker Compose). Not chosen because the team's existing cloud project (`deven-cloud-lab`) is on Google Cloud, and IAP plus OS Login gives SSH access without a bastion or open port 22. |
+| **AWS EC2** | Technically equivalent to the chosen design (one VM with Docker Compose). Not chosen because the team's existing cloud project (`ledgermesh-staging`) is on Google Cloud, and IAP plus OS Login gives SSH access without a bastion or open port 22. |
 | **Fly.io, Render and similar PaaS hosts** | Convenient for HTTP services, but Kafka with private networking and four persistent PostgreSQL databases with `max_prepared_transactions` are not first-class, and the long-running consumers and persistent volumes would make the result less portable than Compose. |
 
 ## 5. Consequences

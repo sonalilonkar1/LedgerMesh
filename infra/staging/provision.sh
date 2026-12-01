@@ -18,7 +18,7 @@
 # update the VM's startup script and metadata).
 #
 # Options (defaults in brackets):
-#   --project <id>          [deven-cloud-lab]
+#   --project <id>          [ledgermesh-staging]
 #   --region <region>       [us-west1]
 #   --zone <zone>           [us-west1-b]
 #   --vm <name>             [ledgermesh-staging]
@@ -36,7 +36,7 @@ set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 
-PROJECT="${LEDGERMESH_GCP_PROJECT:-deven-cloud-lab}"
+PROJECT="${LEDGERMESH_GCP_PROJECT:-ledgermesh-staging}"
 REGION="us-west1"
 ZONE="us-west1-b"
 VM="ledgermesh-staging"

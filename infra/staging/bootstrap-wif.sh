@@ -24,7 +24,7 @@
 # Prints the values for the GitHub `staging` environment variables.
 set -euo pipefail
 
-PROJECT="${LEDGERMESH_GCP_PROJECT:-deven-cloud-lab}"
+PROJECT="${LEDGERMESH_GCP_PROJECT:-ledgermesh-staging}"
 ZONE="us-west1-b"
 VM="ledgermesh-staging"
 DRY_RUN=0
