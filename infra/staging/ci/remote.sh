@@ -29,7 +29,7 @@
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../../.." && pwd)"
-PROJECT="${GCP_PROJECT_ID:-deven-cloud-lab}"
+PROJECT="${GCP_PROJECT_ID:-ledgermesh-staging}"
 ZONE="${GCP_ZONE:-us-west1-b}"
 VM="${STAGING_VM_NAME:-ledgermesh-staging}"
 SHA_RE='^[0-9a-f]{40}$'
