@@ -3,13 +3,16 @@ from typing import Annotated
 from uuid import UUID
 
 from fastapi import Depends, FastAPI, Query, Request
-from fastapi.responses import JSONResponse
+from fastapi.responses import JSONResponse, Response
 from ledgermesh_messaging import (
     CorrelationMiddleware,
+    MetricsMiddleware,
     configure_logging,
     configure_tracing,
     instrument_fastapi,
+    render_metrics,
 )
+from ledgermesh_messaging.safeguards import install_safeguards
 
 from services.catalog.app.errors import CatalogError
 from services.catalog.app.models import (
@@ -25,7 +28,7 @@ from services.catalog.app.models import (
 )
 from services.catalog.app.participant import PostgresCatalogParticipantRepository
 from services.catalog.app.participant_service import CatalogParticipantService
-from services.catalog.app.repository import PostgresCatalogRepository, get_engine
+from services.catalog.app.repository import PostgresCatalogRepository, database_url, get_engine
 from services.catalog.app.service import CatalogService
 
 SERVICE_NAME = "catalog"
@@ -33,8 +36,19 @@ configure_logging(SERVICE_NAME)  # LM-032: JSON logs with shared field names
 configure_tracing(SERVICE_NAME)  # LM-033: OpenTelemetry traces (OTLP to Jaeger)
 
 app = FastAPI(title="LedgerMesh Rewards Catalog Service", version="0.1.0")
+app.add_middleware(MetricsMiddleware, service=SERVICE_NAME)
 instrument_fastapi(app)
 app.add_middleware(CorrelationMiddleware)
+
+# LM-042: internal routes and docs closed outside local/test, safe error bodies.
+install_safeguards(app, SERVICE_NAME, database_url=database_url)
+
+
+@app.get("/metrics", include_in_schema=False)
+def metrics() -> Response:
+    """Prometheus scrape endpoint (LM-034)."""
+    body, content_type = render_metrics()
+    return Response(body, media_type=content_type)
 
 
 @lru_cache
