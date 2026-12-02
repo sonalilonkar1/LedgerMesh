@@ -16,6 +16,7 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 from .envelope import EnvelopeError, EventEnvelope
 from .inbox import Handler, ProcessResult, process_once
 from .logs import envelope_fields, log_context
+from .metrics import HANDLING_SECONDS, RETRIES, metrics_on_commit
 from .retry import DeadLetterReason, FailureRouter, not_before
 
 logger = logging.getLogger(__name__)
@@ -93,10 +94,19 @@ class InboxConsumer:
             self._handler,
             rejection_event_types=self._rejection_event_types,
         )
-        if self._timeout is None:
-            return await work
-        # A timeout cancels the attempt, which rolls its transaction back.
-        return await asyncio.wait_for(work, timeout=self._timeout)
+        started = time.perf_counter()
+        try:
+            # process_once commits before it returns, so metrics recorded by the
+            # handler are published only for an attempt that committed; a failed
+            # or timed-out attempt (rolled back, then retried) publishes nothing.
+            # Duplicates and Saga rejections are counted by process_once itself.
+            with metrics_on_commit():
+                if self._timeout is None:
+                    return await work
+                # A timeout cancels the attempt, which rolls its transaction back.
+                return await asyncio.wait_for(work, timeout=self._timeout)
+        finally:
+            HANDLING_SECONDS.labels(consumer=self._name).observe(time.perf_counter() - started)
 
     async def _reject(
         self, record: ConsumerRecord, exc: Exception, reason: DeadLetterReason
@@ -138,6 +148,7 @@ class InboxConsumer:
                 if attempt == self._max_attempts:
                     await self._give_up(record, exc)
                     return None
+                RETRIES.labels(consumer=self._name, tier="in_process").inc()
                 logger.warning(
                     "retrying event %s (attempt %d/%d): %r",
                     envelope.event_id,

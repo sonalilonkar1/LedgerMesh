@@ -3,8 +3,13 @@ from typing import Annotated
 from uuid import UUID
 
 from fastapi import Depends, FastAPI, Request
-from fastapi.responses import JSONResponse
-from ledgermesh_messaging import CorrelationMiddleware, configure_logging
+from fastapi.responses import JSONResponse, Response
+from ledgermesh_messaging import (
+    CorrelationMiddleware,
+    MetricsMiddleware,
+    configure_logging,
+    render_metrics,
+)
 from ledgermesh_messaging.safeguards import install_safeguards
 
 from services.wallet.app.errors import WalletError
@@ -26,10 +31,18 @@ SERVICE_NAME = "wallet"
 configure_logging(SERVICE_NAME)  # LM-032: JSON logs with shared field names
 
 app = FastAPI(title="LedgerMesh Wallet Service", version="0.1.0")
+app.add_middleware(MetricsMiddleware, service=SERVICE_NAME)
 app.add_middleware(CorrelationMiddleware)
 
 # LM-042: internal routes and docs closed outside local/test, safe error bodies.
 install_safeguards(app, SERVICE_NAME, database_url=database_url)
+
+
+@app.get("/metrics", include_in_schema=False)
+def metrics() -> Response:
+    """Prometheus scrape endpoint (LM-034)."""
+    body, content_type = render_metrics()
+    return Response(body, media_type=content_type)
 
 
 @lru_cache

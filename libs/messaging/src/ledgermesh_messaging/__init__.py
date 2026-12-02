@@ -12,7 +12,18 @@ from .logs import (
     log_context,
     log_fault_injected,
 )
-from .metrics import MetricsServer, render_metrics, start_metrics_server
+from .metrics import (
+    MetricsMiddleware,
+    MetricsServer,
+    metrics_on_commit,
+    record_inbox_duplicate,
+    record_invariant_violations,
+    record_prepared_hold,
+    record_saga_rejection,
+    record_transition,
+    render_metrics,
+    start_metrics_server,
+)
 from .outbox import OutgoingMessage, enqueue
 from .publisher import BatchResult, OutboxPublisher
 from .retry import (
@@ -84,6 +95,7 @@ __all__ = [
     "Handler",
     "InboxConsumer",
     "KeyBy",
+    "MetricsMiddleware",
     "MissingCausationError",
     "MissingVersionError",
     "MissingWorkflowStepError",
@@ -124,11 +136,17 @@ __all__ = [
     "log_fault_injected",
     "matching_workflow_step",
     "metadata",
+    "metrics_on_commit",
     "outbox",
     "process_once",
+    "record_inbox_duplicate",
+    "record_invariant_violations",
+    "record_prepared_hold",
+    "record_saga_rejection",
+    "record_transition",
+    "render_metrics",
     "require_causation",
     "retry_topic",
-    "render_metrics",
     "start_metrics_server",
     "workflow_steps",
 ]
