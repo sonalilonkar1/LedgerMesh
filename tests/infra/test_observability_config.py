@@ -38,8 +38,9 @@ def test_prometheus_scrapes_every_service_and_worker():
         "catalog:8002",
         "audit-ledger:8003",
     }
-    assert targets["workers"] == {f"host.docker.internal:{port}" for port in range(9100, 9104)}
-    assert targets["invariants"] == {"host.docker.internal:9104"}
+    # The worker ports start_metrics_server uses (LM-029); the exporter is next.
+    assert targets["workers"] == {f"host.docker.internal:{port}" for port in range(9101, 9105)}
+    assert targets["invariants"] == {"host.docker.internal:9105"}
 
 
 def test_compose_runs_prometheus_and_grafana_with_provisioning():
@@ -108,7 +109,7 @@ def test_latency_panels_show_p50_p95_and_p99(title):
         ("Retries per minute", "ledgermesh_retries_total"),
         ("Dead letters", "ledgermesh_dead_letters_total"),
         ("Saga compensations", "ledgermesh_compensations_total"),
-        ("Duplicates rejected", "ledgermesh_duplicates_rejected_total"),
+        ("Duplicates rejected", "ledgermesh_inbox_duplicate_deliveries_total"),
         ("Invariant violations", "ledgermesh_invariant_violations"),
     ],
 )

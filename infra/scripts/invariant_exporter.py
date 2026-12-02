@@ -5,7 +5,7 @@
 Runs the cross-service invariant check every ``--interval`` seconds against the
 four service databases and serves the result as
 ``ledgermesh_invariant_violations{invariant="INV-01"...}`` on ``--port``
-(default 9104), which Prometheus scrapes. Every known invariant is always
+(default 9105), which Prometheus scrapes. Every known invariant is always
 published, as 0 when clean, so the dashboard shows "no violations" rather than
 "no data".
 
@@ -80,7 +80,7 @@ def check_once(engines: dict[str, Engine]) -> dict[str, int]:
 
 def main(argv: list[str] | None = None) -> None:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    parser.add_argument("--port", type=int, default=9104)
+    parser.add_argument("--port", type=int, default=9105)
     parser.add_argument("--interval", type=float, default=15.0)
     args = parser.parse_args(argv)
     logging.basicConfig(level=logging.INFO)

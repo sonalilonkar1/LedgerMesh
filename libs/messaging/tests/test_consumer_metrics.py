@@ -89,13 +89,13 @@ async def _ignore(record, error):
 async def test_a_redelivered_message_counts_as_a_rejected_duplicate(session_factory):
     consumer = InboxConsumer(None, session_factory, name="metrics-dup", handler=increment_and_reply)
     message = record(make_envelope())
-    before = value("ledgermesh_duplicates_rejected_total", consumer="metrics-dup")
+    before = value("ledgermesh_inbox_duplicate_deliveries_total", consumer="metrics-dup")
     handled = value("ledgermesh_message_handling_seconds_count", consumer="metrics-dup")
 
     await consumer.handle(message)
     await consumer.handle(message)
 
-    assert value("ledgermesh_duplicates_rejected_total", consumer="metrics-dup") == before + 1
+    assert value("ledgermesh_inbox_duplicate_deliveries_total", consumer="metrics-dup") == before + 1
     assert value("ledgermesh_message_handling_seconds_count", consumer="metrics-dup") == handled + 2
 
 

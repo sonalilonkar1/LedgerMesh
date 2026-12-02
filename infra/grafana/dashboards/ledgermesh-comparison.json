@@ -145,7 +145,7 @@
       "fieldConfig": { "defaults": { "unit": "short" }, "overrides": [] },
       "options": { "legend": { "displayMode": "list", "placement": "bottom" } },
       "targets": [
-        { "refId": "A", "expr": "sum by (consumer) (rate(ledgermesh_duplicates_rejected_total[1m])) * 60", "legendFormat": "{{consumer}}" }
+        { "refId": "A", "expr": "sum by (consumer) (rate(ledgermesh_inbox_duplicate_deliveries_total[1m])) * 60", "legendFormat": "{{consumer}}" }
       ]
     },
 

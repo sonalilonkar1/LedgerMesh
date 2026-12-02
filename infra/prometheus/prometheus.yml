@@ -23,15 +23,15 @@ scrape_configs:
 
   - job_name: workers
     static_configs:
-      - targets: ["host.docker.internal:9100"]
-        labels: { service: coordinator }
       - targets: ["host.docker.internal:9101"]
         labels: { service: wallet }
       - targets: ["host.docker.internal:9102"]
         labels: { service: catalog }
       - targets: ["host.docker.internal:9103"]
+        labels: { service: coordinator }
+      - targets: ["host.docker.internal:9104"]
         labels: { service: audit-ledger }
 
   - job_name: invariants
     static_configs:
-      - targets: ["host.docker.internal:9104"]
+      - targets: ["host.docker.internal:9105"]

@@ -15,8 +15,8 @@ Only the host ports change. Prometheus still reaches the services inside the Com
 | Job | Targets | How |
 |---|---|---|
 | `services` | `coordinator:8000`, `wallet:8001`, `catalog:8002`, `audit-ledger:8003` | each API serves `GET /metrics` (kept out of the OpenAPI contract) |
-| `workers` | host ports `9100` coordinator, `9101` wallet, `9102` catalog, `9103` audit ledger | each Kafka worker (`make run-*-saga`, `make run-audit-consumer`) serves metrics on its port. `LEDGERMESH_METRICS_PORT` overrides it, and `0` disables it |
-| `invariants` | host port `9104` | `make metrics-invariants` |
+| `workers` | host ports `9101` wallet, `9102` catalog, `9103` coordinator, `9104` audit ledger | each Kafka worker (`make run-*-saga`, `make run-audit-consumer`) serves every metric on its port, bound to `127.0.0.1`. `<SERVICE>_METRICS_PORT` overrides the port (for example `WALLET_METRICS_PORT`) and `LEDGERMESH_METRICS_HOST` the address |
+| `invariants` | host port `9105` | `make metrics-invariants` |
 
 A worker or exporter that isn't running just shows as **down** on http://localhost:9090/targets. That's expected when you only run the APIs.
 
@@ -33,7 +33,8 @@ All names and labels are declared once, in `ledgermesh_messaging/metrics.py`.
 | `ledgermesh_2pc_prepared_hold_seconds` | `service`, `decision` | **blocking**: how long a prepared transaction held its locks before the commit/abort arrived |
 | `ledgermesh_retries_total` | `consumer`, `tier` | `in_process` retries and `retry_topic` trips (LM-024) |
 | `ledgermesh_dead_letters_total` | `consumer`, `reason` | `invalid_envelope`, `permanent_error`, `retries_exhausted` |
-| `ledgermesh_duplicates_rejected_total` | `consumer` | redeliveries the inbox recognised and did not apply again |
+| `ledgermesh_inbox_duplicate_deliveries_total` | `consumer` | redeliveries the inbox recognised and did not apply again (LM-029, counted after the claim commits) |
+| `ledgermesh_saga_rejections_total` | `consumer`, `service`, `reason` | Wallet deduction and Catalog reservation rejections, after the reply commits (LM-029); compensation release failures are excluded |
 | `ledgermesh_message_handling_seconds` | `consumer` | time per message-handling attempt |
 | `ledgermesh_http_request_duration_seconds` | `service`, `method`, `route`, `status` | HTTP latency; `route` is the matched route template, or `unmatched` for any path with no route (404s, probes), so arbitrary URLs never become label values |
 | `ledgermesh_invariant_violations` | `invariant` | `INV-01`…`INV-06`, `prepared_leak`; 0 when clean |
