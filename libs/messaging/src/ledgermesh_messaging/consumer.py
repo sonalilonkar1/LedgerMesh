@@ -5,7 +5,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import time
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Collection
 from contextlib import suppress
 from typing import Any
 
@@ -16,7 +16,7 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 from .envelope import EnvelopeError, EventEnvelope
 from .inbox import Handler, ProcessResult, process_once
 from .logs import envelope_fields, log_context
-from .metrics import DUPLICATES, HANDLING_SECONDS, RETRIES, metrics_on_commit
+from .metrics import HANDLING_SECONDS, RETRIES, metrics_on_commit
 from .retry import DeadLetterReason, FailureRouter, not_before
 
 logger = logging.getLogger(__name__)
@@ -66,11 +66,13 @@ class InboxConsumer:
         max_attempts: int = 5,
         retry_backoff: float = 0.2,
         router: FailureRouter | None = None,
+        rejection_event_types: Collection[str] = frozenset(),
     ) -> None:
         self._consumer = consumer
         self._session_factory = session_factory
         self._name = name
         self._handler = handler
+        self._rejection_event_types = frozenset(rejection_event_types)
         self._on_dead_letter = on_dead_letter
         self._router = router
         if router is None:
@@ -85,23 +87,26 @@ class InboxConsumer:
             self._backoff = router.policy.backoff
 
     async def _process(self, envelope: EventEnvelope) -> ProcessResult:
-        work = process_once(self._session_factory, self._name, envelope, self._handler)
+        work = process_once(
+            self._session_factory,
+            self._name,
+            envelope,
+            self._handler,
+            rejection_event_types=self._rejection_event_types,
+        )
         started = time.perf_counter()
         try:
             # process_once commits before it returns, so metrics recorded by the
             # handler are published only for an attempt that committed; a failed
             # or timed-out attempt (rolled back, then retried) publishes nothing.
+            # Duplicates and Saga rejections are counted by process_once itself.
             with metrics_on_commit():
                 if self._timeout is None:
-                    result = await work
-                else:
-                    # A timeout cancels the attempt, which rolls its transaction back.
-                    result = await asyncio.wait_for(work, timeout=self._timeout)
+                    return await work
+                # A timeout cancels the attempt, which rolls its transaction back.
+                return await asyncio.wait_for(work, timeout=self._timeout)
         finally:
             HANDLING_SECONDS.labels(consumer=self._name).observe(time.perf_counter() - started)
-        if result.duplicate:
-            DUPLICATES.labels(consumer=self._name).inc()
-        return result
 
     async def _reject(
         self, record: ConsumerRecord, exc: Exception, reason: DeadLetterReason

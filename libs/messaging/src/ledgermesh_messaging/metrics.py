@@ -12,23 +12,31 @@ service and the Grafana dashboard can rely on them:
 | ``ledgermesh_2pc_prepared_hold_seconds`` | ``service``, ``decision`` | 2PC participants: prepare -> decision |
 | ``ledgermesh_retries_total`` | ``consumer``, ``tier`` | ``InboxConsumer`` / ``FailureRouter`` |
 | ``ledgermesh_dead_letters_total`` | ``consumer``, ``reason`` | ``FailureRouter`` |
-| ``ledgermesh_duplicates_rejected_total`` | ``consumer`` | ``InboxConsumer`` (inbox hit) |
+| ``ledgermesh_inbox_duplicate_deliveries_total`` | ``consumer`` | ``process_once``, after a duplicate's claim commits (LM-029) |
+| ``ledgermesh_saga_rejections_total`` | ``consumer``, ``service``, ``reason`` | ``process_once``, after a business rejection and its reply commit (LM-029) |
 | ``ledgermesh_message_handling_seconds`` | ``consumer`` | ``InboxConsumer`` |
 | ``ledgermesh_http_request_duration_seconds`` | ``service``, ``method``, ``route``, ``status`` | ``MetricsMiddleware`` |
 | ``ledgermesh_invariant_violations`` | ``invariant`` | the invariant exporter |
 
 ``mode`` is the redemption's ``coordination_mode`` (``two_phase_commit`` or
 ``saga``), which is what lets the dashboard put the two side by side.
+
+The counters are process-local. HTTP services expose them on their own
+``/metrics`` route; each Kafka worker serves them with ``start_metrics_server``
+on its own port (wallet 9101, catalog 9102, coordinator 9103, audit ledger
+9104), bound to 127.0.0.1 unless ``LEDGERMESH_METRICS_HOST`` says otherwise.
 """
 
 from __future__ import annotations
 
 import logging
 import os
+import threading
 import time
 from collections.abc import Callable, Iterator, Mapping
 from contextlib import contextmanager
 from contextvars import ContextVar
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import Any
 
 from prometheus_client import (
@@ -38,7 +46,6 @@ from prometheus_client import (
     Gauge,
     Histogram,
     generate_latest,
-    start_http_server,
 )
 
 logger = logging.getLogger(__name__)
@@ -88,10 +95,15 @@ DEAD_LETTERS = Counter(
     "Messages parked on a dead-letter topic, by reason.",
     ["consumer", "reason"],
 )
-DUPLICATES = Counter(
-    "ledgermesh_duplicates_rejected",
-    "Redelivered messages the inbox recognised and did not apply again.",
+INBOX_DUPLICATES = Counter(
+    "ledgermesh_inbox_duplicate_deliveries",
+    "Duplicate inbox deliveries.",
     ["consumer"],
+)
+SAGA_REJECTIONS = Counter(
+    "ledgermesh_saga_rejections",
+    "Durable Saga business rejections.",
+    ["consumer", "service", "reason"],
 )
 HANDLING_SECONDS = Histogram(
     "ledgermesh_message_handling_seconds",
@@ -111,7 +123,7 @@ INVARIANT_VIOLATIONS = Gauge(
     ["invariant"],
 )
 
-METRICS_PORT_ENV = "LEDGERMESH_METRICS_PORT"
+METRICS_HOST_ENV = "LEDGERMESH_METRICS_HOST"
 
 
 # --- Publishing only what committed ------------------------------------------
@@ -206,6 +218,16 @@ def record_prepared_hold(
     PREPARED_HOLD_SECONDS.labels(service=service, decision=decision).observe(max(elapsed, 0.0))
 
 
+def record_inbox_duplicate(consumer: str) -> None:
+    """Count a duplicate delivery. ``process_once`` calls it after the claim commits."""
+    INBOX_DUPLICATES.labels(consumer=consumer).inc()
+
+
+def record_saga_rejection(consumer: str, service: str, reason: str) -> None:
+    """Count a business rejection. ``process_once`` calls it after the reply commits."""
+    SAGA_REJECTIONS.labels(consumer=consumer, service=service, reason=reason).inc()
+
+
 def record_invariant_violations(counts: Mapping[str, int]) -> None:
     """Publish the latest invariant check, one gauge per invariant (0 when clean)."""
     for invariant, count in counts.items():
@@ -220,17 +242,60 @@ def render_metrics() -> tuple[bytes, str]:
     return generate_latest(REGISTRY), CONTENT_TYPE_LATEST
 
 
-def start_metrics_server(default_port: int) -> int | None:
-    """Serve ``/metrics`` from a worker process on ``LEDGERMESH_METRICS_PORT``.
+def _handler() -> type[BaseHTTPRequestHandler]:
+    class MetricsHandler(BaseHTTPRequestHandler):
+        def do_GET(self) -> None:
+            if self.path != "/metrics":
+                self.send_error(404)
+                return
+            body, content_type = render_metrics()
+            self.send_response(200)
+            self.send_header("Content-Type", content_type)
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
 
-    ``0`` disables it. Returns the port, or ``None`` if disabled.
+        def log_message(self, format: str, *args) -> None:
+            return
+
+    return MetricsHandler
+
+
+class MetricsServer:
+    """Background HTTP server exposing the process metrics on ``/metrics``."""
+
+    def __init__(self, host: str, port: int) -> None:
+        self._server = ThreadingHTTPServer((host, port), _handler())
+        self._thread = threading.Thread(
+            target=self._server.serve_forever, name="ledgermesh-metrics", daemon=True
+        )
+
+    @property
+    def address(self) -> tuple[str, int]:
+        return self._server.server_address[:2]
+
+    def start(self) -> MetricsServer:
+        self._thread.start()
+        return self
+
+    def close(self) -> None:
+        self._server.shutdown()
+        self._server.server_close()
+        self._thread.join(timeout=2)
+
+
+def start_metrics_server(service: str, default_port: int) -> MetricsServer:
+    """Start a worker's ``/metrics``, on ``<SERVICE>_METRICS_PORT`` (default ``default_port``).
+
+    Binds to 127.0.0.1 unless ``LEDGERMESH_METRICS_HOST`` is set, so the
+    endpoint is not exposed on the network by accident.
     """
-    port = int(os.environ.get(METRICS_PORT_ENV, default_port))
-    if port == 0:
-        return None
-    start_http_server(port)
-    logger.info("serving Prometheus metrics on :%d", port)
-    return port
+    env_prefix = service.upper().replace("-", "_")
+    host = os.environ.get(METRICS_HOST_ENV, "127.0.0.1")
+    port = int(os.environ.get(f"{env_prefix}_METRICS_PORT", default_port))
+    server = MetricsServer(host, port).start()
+    logger.info("serving Prometheus metrics on %s:%d", *server.address)
+    return server
 
 
 UNMATCHED_ROUTE = "unmatched"

@@ -3,6 +3,8 @@
 import asyncio
 from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
+from urllib.error import HTTPError
+from urllib.request import urlopen
 from uuid import uuid4
 
 import pytest
@@ -13,12 +15,15 @@ from ledgermesh_messaging import (
     EventEnvelope,
     FailureRouter,
     MetricsMiddleware,
+    MetricsServer,
     PermanentError,
     RetryPolicy,
     TransientError,
     metrics_on_commit,
+    record_inbox_duplicate,
     record_invariant_violations,
     record_prepared_hold,
+    record_saga_rejection,
     record_transition,
     render_metrics,
     start_metrics_server,
@@ -310,7 +315,8 @@ def test_render_metrics_exposes_every_shared_metric():
         "ledgermesh_2pc_prepared_hold_seconds",
         "ledgermesh_retries_total",
         "ledgermesh_dead_letters_total",
-        "ledgermesh_duplicates_rejected_total",
+        "ledgermesh_inbox_duplicate_deliveries_total",
+        "ledgermesh_saga_rejections_total",
         "ledgermesh_message_handling_seconds",
         "ledgermesh_http_request_duration_seconds",
         "ledgermesh_invariant_violations",
@@ -318,7 +324,76 @@ def test_render_metrics_exposes_every_shared_metric():
         assert f"# TYPE {name.removesuffix('_total')}" in text
 
 
-def test_the_worker_metrics_server_can_be_disabled(monkeypatch):
-    monkeypatch.setenv("LEDGERMESH_METRICS_PORT", "0")
+def scrape(server) -> str:
+    host, port = server.address
+    with urlopen(f"http://{host}:{port}/metrics", timeout=3) as response:
+        assert response.status == 200
+        return response.read().decode()
 
-    assert start_metrics_server(9101) is None
+
+def test_a_worker_serves_every_metric_on_one_endpoint_bound_to_localhost(monkeypatch):
+    monkeypatch.delenv("LEDGERMESH_METRICS_HOST", raising=False)
+    monkeypatch.setenv("WALLET_METRICS_PORT", "0")
+    server = start_metrics_server("wallet", 9101)
+    try:
+        record_transition(mode="saga", from_state="REQUESTED", to_state="DEDUCTING_POINTS")
+        record_inbox_duplicate("wallet-saga")
+        body = scrape(server)
+    finally:
+        server.close()
+
+    assert server.address[0] == "127.0.0.1"
+    assert "ledgermesh_transitions_total" in body  # LM-034
+    assert "ledgermesh_inbox_duplicate_deliveries_total" in body  # LM-029
+
+
+def test_the_worker_port_and_host_come_from_the_environment(monkeypatch):
+    monkeypatch.setenv("AUDIT_LEDGER_METRICS_PORT", "0")
+    monkeypatch.setenv("LEDGERMESH_METRICS_HOST", "127.0.0.1")
+    server = start_metrics_server("audit-ledger", 9104)
+    try:
+        assert server.address[1] != 9104
+        assert "# TYPE ledgermesh_redemptions_total counter" in scrape(server)
+    finally:
+        server.close()
+
+
+def test_metrics_endpoint_exposes_duplicate_and_rejection_counters():
+    server = MetricsServer("127.0.0.1", 0).start()
+    try:
+        record_inbox_duplicate("wallet-saga")
+        record_saga_rejection("wallet-saga", "wallet", 'insufficient "points"')
+
+        with urlopen(
+            f"http://{server.address[0]}:{server.address[1]}/metrics", timeout=3
+        ) as response:
+            body = response.read().decode()
+
+        assert response.status == 200
+        assert 'ledgermesh_inbox_duplicate_deliveries_total{consumer="wallet-saga"}' in body
+        # prometheus_client orders labels itself, so check values, not text order.
+        assert (
+            value(
+                "ledgermesh_saga_rejections_total",
+                consumer="wallet-saga",
+                service="wallet",
+                reason='insufficient "points"',
+            )
+            >= 1
+        )
+        assert 'reason="insufficient \\"points\\""' in body  # escaped in the exposition
+    finally:
+        server.close()
+
+
+def test_metrics_endpoint_only_serves_metrics_path():
+    server = MetricsServer("127.0.0.1", 0).start()
+    try:
+        try:
+            urlopen(f"http://{server.address[0]}:{server.address[1]}/", timeout=3)
+        except HTTPError as error:
+            assert error.code == 404
+        else:
+            raise AssertionError("unexpected route accepted")
+    finally:
+        server.close()
