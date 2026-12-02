@@ -8,6 +8,8 @@ from ledgermesh_messaging import (
     CorrelationMiddleware,
     MetricsMiddleware,
     configure_logging,
+    configure_tracing,
+    instrument_fastapi,
     render_metrics,
 )
 from ledgermesh_messaging.safeguards import install_safeguards
@@ -24,9 +26,11 @@ from services.audit_ledger.app.service import AuditLedgerService
 
 SERVICE_NAME = "audit-ledger"
 configure_logging(SERVICE_NAME)  # LM-032: JSON logs with shared field names
+configure_tracing(SERVICE_NAME)  # LM-033: OpenTelemetry traces (OTLP to Jaeger)
 
 app = FastAPI(title="LedgerMesh Audit Ledger Service", version="0.1.0")
 app.add_middleware(MetricsMiddleware, service=SERVICE_NAME)
+instrument_fastapi(app)
 app.add_middleware(CorrelationMiddleware)
 
 # LM-042: internal routes and docs closed outside local/test, safe error bodies.
