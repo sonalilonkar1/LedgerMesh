@@ -25,7 +25,6 @@ from services.coordinator.app.errors import CoordinatorError
 from services.coordinator.app.leadership import (
     EtcdLeadership,
     leadership_enabled,
-    leadership_metrics,
 )
 from services.coordinator.app.models import (
     CreateRedemptionRequest,
@@ -169,13 +168,6 @@ async def coordinator_error_handler(_request: Request, error: CoordinatorError) 
 @app.get("/health", tags=["health"])
 async def health() -> dict[str, str]:
     return {"status": "ok", "service": SERVICE_NAME}
-
-
-@app.get("/metrics", include_in_schema=False)
-async def metrics() -> Response:
-    payload, content_type = leadership_metrics()
-    return Response(content=payload, media_type=content_type)
-
 
 @app.post(
     "/v1/redemptions",
