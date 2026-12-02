@@ -9,6 +9,12 @@ and returns `503 Service Unavailable` for new redemption requests. Existing
 redemptions and recovery remain durable in PostgreSQL and continue to be
 handled by the existing recovery workflow.
 
+When `COORDINATOR_LEADERSHIP_ENABLED=true`, the API process starts the Saga
+starter, result consumers, and outbox publisher only while it holds the lease.
+Do not start a separate `make run-coordinator-saga` process in that mode: it
+would not share the API process's lease identity. With leadership disabled, the
+standalone local Saga worker continues to work as before.
+
 ## Local validation
 
 ```bash
@@ -46,7 +52,6 @@ without configuring the full etcd endpoint set and persistent member storage.
 This local cluster uses plaintext HTTP and is for development only; production
 must use authenticated TLS and protected etcd endpoints.
 
-If LM-034's shared metrics endpoint is already present when applying this
-change, keep its `/metrics` route and use its shared registry; remove the
-duplicate route added here. The leadership gauges register with that shared
-registry when it is available.
+The leadership gauges register in LM-034's shared Prometheus registry and are
+served alongside application metrics by the Coordinator's existing `/metrics`
+route.

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import logging
 import os
+from collections.abc import Callable
 from dataclasses import dataclass
 from threading import Event, Thread
 
@@ -32,19 +33,25 @@ class TwoPhaseCommitRecovery:
         workflow: TwoPhaseCommitWorkflow,
         *,
         batch_size: int = 100,
+        is_leader: Callable[[], bool] = lambda: True,
     ) -> None:
         self.repository = repository
         self.workflow = workflow
         self.batch_size = batch_size
+        self.is_leader = is_leader
 
     def in_doubt(self) -> list[InDoubtTransactionView]:
         return [self._view(record) for record in self.repository.list_in_doubt_2pc(self.batch_size)]
 
     def run_once(self) -> RecoveryRunResponse:
+        if not self.is_leader():
+            return RecoveryRunResponse(scanned=0, recovered=0, still_in_doubt=0, failed=0)
         candidates = self.repository.list_recoverable_2pc(self.batch_size)
         recovered = 0
         failed = 0
         for candidate in candidates:
+            if not self.is_leader():
+                break
             # Recovery continues the trace the redemption was created in (LM-033),
             # so a recovered commit or abort shows up on that redemption's trace.
             with (
@@ -87,6 +94,7 @@ class TwoPhaseCommitRecovery:
 class RecoveryWorker:
     recovery: TwoPhaseCommitRecovery
     interval_seconds: float
+    is_leader: Callable[[], bool] = lambda: True
 
     def __post_init__(self) -> None:
         self._stop = Event()
@@ -106,7 +114,8 @@ class RecoveryWorker:
     def _run(self) -> None:
         while not self._stop.is_set():
             try:
-                self.recovery.run_once()
+                if self.is_leader():
+                    self.recovery.run_once()
             except Exception:
                 LOGGER.exception("2PC recovery scan failed; it will be retried")
             self._stop.wait(self.interval_seconds)

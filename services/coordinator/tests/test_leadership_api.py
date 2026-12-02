@@ -49,3 +49,14 @@ def test_leader_can_create_a_redemption(monkeypatch) -> None:
         assert len(repository.redemptions) == 1
     finally:
         app.dependency_overrides.clear()
+
+
+def test_metrics_endpoint_includes_shared_and_leadership_metrics() -> None:
+    # LM-034 application metrics and LM-038 leadership gauges must be served
+    # from the same Prometheus registry/route.
+    response = TestClient(app).get("/metrics")
+
+    assert response.status_code == 200
+    assert "ledgermesh_transitions_total" in response.text
+    assert "ledgermesh_coordinator_leader" in response.text
+    assert "ledgermesh_etcd_quorum_available" in response.text

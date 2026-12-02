@@ -4,8 +4,9 @@ import threading
 import time
 
 import pytest
+from ledgermesh_messaging import render_metrics
 
-from services.coordinator.app.leadership import EtcdLeadership, leadership_metrics
+from services.coordinator.app.leadership import EtcdLeadership
 
 
 class FakeEtcdState:
@@ -140,7 +141,7 @@ def test_prometheus_exposition_contains_leader_and_quorum_gauges(
     manager._set_quorum(True)
     manager._set_leader(True, "test")
 
-    payload, content_type = leadership_metrics()
+    payload, content_type = render_metrics()
 
     assert b"ledgermesh_coordinator_leader 1.0" in payload
     assert b"ledgermesh_etcd_quorum_available 1.0" in payload

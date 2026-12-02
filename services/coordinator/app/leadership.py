@@ -11,24 +11,20 @@ from urllib.parse import urlparse
 
 from etcd3gw.client import Etcd3Client
 from etcd3gw.lease import Lease
-from prometheus_client import CONTENT_TYPE_LATEST, REGISTRY, Gauge, generate_latest
-
-try:
-    from ledgermesh_messaging.metrics import REGISTRY as LEDGERMESH_REGISTRY
-except ImportError:  # LM-034 may not be merged yet; keep local development functional.
-    LEDGERMESH_REGISTRY = REGISTRY
+from ledgermesh_messaging.metrics import REGISTRY
+from prometheus_client import Gauge
 
 logger = logging.getLogger(__name__)
 
 LEADER = Gauge(
     "ledgermesh_coordinator_leader",
     "Whether this Coordinator holds the leader lease",
-    registry=LEDGERMESH_REGISTRY,
+    registry=REGISTRY,
 )
 QUORUM = Gauge(
     "ledgermesh_etcd_quorum_available",
     "Whether a linearizable etcd request succeeded",
-    registry=LEDGERMESH_REGISTRY,
+    registry=REGISTRY,
 )
 
 
@@ -39,10 +35,6 @@ def leadership_enabled() -> bool:
         "yes",
         "on",
     }
-
-
-def leadership_metrics() -> tuple[bytes, str]:
-    return generate_latest(LEDGERMESH_REGISTRY), CONTENT_TYPE_LATEST
 
 
 class EtcdLeadership:

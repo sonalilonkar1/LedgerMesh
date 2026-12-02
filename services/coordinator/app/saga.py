@@ -19,6 +19,7 @@ from ledgermesh_messaging import (
     EventEnvelope,
     OutgoingMessage,
     PermanentError,
+    TransientError,
     enqueue,
     metrics_on_commit,
     record_transition,
@@ -541,12 +542,20 @@ class CoordinatorSagaMachine:
 
 
 class CoordinatorSagaResultHandler:
-    def __init__(self, machine: CoordinatorSagaMachine) -> None:
+    def __init__(
+        self,
+        machine: CoordinatorSagaMachine,
+        *,
+        is_leader=lambda: True,
+    ) -> None:
         self.machine = machine
+        self.is_leader = is_leader
 
     async def __call__(
         self, session: AsyncSession, envelope: EventEnvelope
     ) -> list[OutgoingMessage]:
+        if not self.is_leader():
+            raise TransientError("Coordinator leadership was lost; result will be retried")
         return await session.run_sync(
             lambda sync: self.machine.handle_result(sync.connection(), envelope)
         )
@@ -563,16 +572,20 @@ class SagaStarter:
         *,
         poll_interval: float = 0.5,
         max_backoff: float = 30.0,
+        is_leader=lambda: True,
     ) -> None:
         self.sessions = sessions
         self.quote_client = quote_client
         self.machine = machine
         self.poll_interval = poll_interval
         self.max_backoff = max_backoff
+        self.is_leader = is_leader
         self._failures: dict[UUID, int] = {}
         self._retry_after: dict[UUID, float] = {}
 
     async def _fail_permanently(self, transaction_id: UUID, reason: str) -> bool:
+        if not self.is_leader():
+            return False
         # Transition metrics publish only after session.begin() commits (LM-034).
         with metrics_on_commit():
             async with self.sessions() as session, session.begin():
@@ -602,6 +615,8 @@ class SagaStarter:
         self._retry_after[transaction_id] = time.monotonic() + delay
 
     async def run_once(self) -> int:
+        if not self.is_leader():
+            return 0
         async with self.sessions() as session:
             rows = (
                 await session.execute(
@@ -621,6 +636,8 @@ class SagaStarter:
 
         started = 0
         for transaction_id, reward_id, trace_context in rows:
+            if not self.is_leader():
+                break
             if time.monotonic() < self._retry_after.get(transaction_id, 0):
                 continue
             # Continue the trace the redemption was requested in (LM-033), so
@@ -640,11 +657,17 @@ class SagaStarter:
 
     async def _start_one(self, transaction_id: UUID, reward_id: str) -> int:
         """Quote one REQUESTED Saga and enqueue its first command; 1 if started."""
+        if not self.is_leader():
+            return 0
         try:
             quote = await self.quote_client.get_quote(reward_id)
+            if not self.is_leader():
+                return 0
             # Metrics are published only once this transaction commits (LM-034).
             with metrics_on_commit():
                 async with self.sessions() as session, session.begin():
+                    if not self.is_leader():
+                        return 0
                     messages = await session.run_sync(
                         lambda sync, transaction_id=transaction_id, quote=quote: self.machine.start(
                             sync.connection(), transaction_id, quote

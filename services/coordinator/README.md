@@ -57,6 +57,12 @@ and Catalog result events, and publishes the Coordinator outbox. A state only
 advances when the result acknowledges `current_command_id` and matches the
 stored correlation ID, workflow step and aggregate.
 
+When `COORDINATOR_LEADERSHIP_ENABLED=true`, the Coordinator API starts these
+loops using its own etcd lease, and only while it is leader. Do not also start
+`make run-coordinator-saga` in that mode; the standalone worker must not compete
+for the API's lease. The standalone target remains available for local runs
+where leadership is disabled.
+
 Late deliveries are normal under at-least-once messaging. Results for an
 earlier workflow step, duplicates with a new event ID after the state has
 advanced, and results received after a terminal state are logged, recorded in
