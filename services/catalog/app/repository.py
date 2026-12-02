@@ -29,6 +29,8 @@ from functools import lru_cache
 from typing import Protocol
 from uuid import UUID
 
+from ledgermesh_messaging import trace_engine
+from ledgermesh_messaging.safeguards import DEV_DATABASE_PASSWORD, require_safe_database_url
 from psycopg.errors import UniqueViolation
 from sqlalchemy import Connection, Engine, create_engine, insert, select, update
 from sqlalchemy.exc import IntegrityError
@@ -126,15 +128,18 @@ class CatalogRepository(Protocol):
 
 
 def database_url() -> str:
-    if override := os.environ.get("CATALOG_DATABASE_URL") or os.environ.get("DATABASE_URL"):
-        return override
-    password = os.environ.get("POSTGRES_PASSWORD", "ledgermesh_dev")
-    return f"postgresql+psycopg://catalog:{password}@catalog-db:5432/catalog"
+    url = os.environ.get("CATALOG_DATABASE_URL") or os.environ.get("DATABASE_URL")
+    if not url:
+        # An empty POSTGRES_PASSWORD counts as unset (LM-042).
+        password = os.environ.get("POSTGRES_PASSWORD") or DEV_DATABASE_PASSWORD
+        url = f"postgresql+psycopg://catalog:{password}@catalog-db:5432/catalog"
+    # LM-042: the Compose development password is refused outside local/test.
+    return require_safe_database_url(url, setting="CATALOG_DATABASE_URL")
 
 
 @lru_cache
 def get_engine(url: str | None = None) -> Engine:
-    return create_engine(url or database_url(), pool_pre_ping=True)
+    return trace_engine(create_engine(url or database_url(), pool_pre_ping=True))
 
 
 class PostgresCatalogRepository:

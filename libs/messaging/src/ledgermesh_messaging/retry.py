@@ -36,7 +36,9 @@ from aiokafka import AIOKafkaConsumer
 
 from .envelope import EnvelopeError, EventEnvelope
 from .kafka import create_consumer
+from .metrics import DEAD_LETTERS, RETRIES
 from .topics import MAIN_TOPICS, TopicSpec, dead_letter_topic, retry_topic
+from .tracing import trace_headers_from
 
 logger = logging.getLogger(__name__)
 
@@ -240,6 +242,7 @@ class FailureRouter:
         delay = self.policy.redelivery_delay(redelivery)
         source = source_topic(record)
         headers = {
+            **trace_headers_from(headers_of(record)),
             **self._origin(record),
             RETRY_COUNT: str(redelivery),
             NOT_BEFORE_MS: str(int((self._clock() + delay) * 1000)),
@@ -258,6 +261,7 @@ class FailureRouter:
         await self.producer.send_and_wait(
             target, value=record.value, key=record.key, headers=_encode(headers)
         )
+        RETRIES.labels(consumer=self.consumer, tier="retry_topic").inc()
 
     async def dead_letter(
         self, record: Any, error: BaseException, reason: DeadLetterReason
@@ -265,6 +269,7 @@ class FailureRouter:
         """Park ``record`` on its source topic's DLQ with the reason in its headers."""
         source = source_topic(record)
         headers = {
+            **trace_headers_from(headers_of(record)),
             **self._origin(record),
             RETRY_COUNT: str(retry_count(record)),
             DLQ_REASON: str(reason),
@@ -287,6 +292,7 @@ class FailureRouter:
         await self.producer.send_and_wait(
             target, value=record.value, key=record.key, headers=_encode(headers)
         )
+        DEAD_LETTERS.labels(consumer=self.consumer, reason=str(reason)).inc()
 
 
 def create_retry_consumer(

@@ -116,6 +116,17 @@ services:
       timeout: 3s
       retries: 20
       start_period: 10s
+  # Trace store and UI (LM-033). Services send OTLP over HTTP to jaeger:4318
+  # on the private network; only the UI is published. Traces are in memory,
+  # so they reset when the container restarts.
+  jaeger:
+    image: jaegertracing/all-in-one:1.62.0
+    restart: unless-stopped
+    ports:
+      - "${JAEGER_UI_PORT:-16686}:16686"
+    environment:
+      COLLECTOR_OTLP_ENABLED: "true"
+      MEMORY_MAX_TRACES: "50000"
     networks: [backend]
 
   coordinator-db:
@@ -197,6 +208,7 @@ services:
       - "${COORDINATOR_PORT:-8000}:8000"
     environment:
       SERVICE_NAME: coordinator
+      OTEL_EXPORTER_OTLP_ENDPOINT: http://jaeger:4318
       LEDGERMESH_ENV: local
       DATABASE_URL: postgresql+psycopg://coordinator:${POSTGRES_PASSWORD:-ledgermesh_dev}@coordinator-db:5432/coordinator
       KAFKA_BOOTSTRAP_SERVERS: kafka:19092
@@ -276,6 +288,8 @@ services:
       - "${WALLET_PORT:-8001}:8001"
     environment:
       SERVICE_NAME: wallet
+      LEDGERMESH_ENV: local
+      OTEL_EXPORTER_OTLP_ENDPOINT: http://jaeger:4318
       DATABASE_URL: postgresql+psycopg://wallet:${POSTGRES_PASSWORD:-ledgermesh_dev}@wallet-db:5432/wallet
       KAFKA_BOOTSTRAP_SERVERS: kafka:19092
     depends_on:
@@ -298,6 +312,8 @@ services:
       - "${CATALOG_PORT:-8002}:8002"
     environment:
       SERVICE_NAME: catalog
+      LEDGERMESH_ENV: local
+      OTEL_EXPORTER_OTLP_ENDPOINT: http://jaeger:4318
       DATABASE_URL: postgresql+psycopg://catalog:${POSTGRES_PASSWORD:-ledgermesh_dev}@catalog-db:5432/catalog
       KAFKA_BOOTSTRAP_SERVERS: kafka:19092
     depends_on:
@@ -320,6 +336,8 @@ services:
       - "${AUDIT_LEDGER_PORT:-8003}:8003"
     environment:
       SERVICE_NAME: audit-ledger
+      LEDGERMESH_ENV: local
+      OTEL_EXPORTER_OTLP_ENDPOINT: http://jaeger:4318
       DATABASE_URL: postgresql+psycopg://audit_ledger:${POSTGRES_PASSWORD:-ledgermesh_dev}@audit-ledger-db:5432/audit_ledger
       KAFKA_BOOTSTRAP_SERVERS: kafka:19092
     depends_on:
@@ -330,6 +348,49 @@ services:
     healthcheck:
       <<: *service-healthcheck
       test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8003/health', timeout=2)"]
+    networks: [backend]
+
+  # Metrics (LM-034): Prometheus scrapes every service, Grafana shows the
+  # 2PC-vs-Saga comparison dashboard at http://localhost:3000.
+  prometheus:
+    image: prom/prometheus:v3.5.0
+    restart: unless-stopped
+    command:
+      - --config.file=/etc/prometheus/prometheus.yml
+      - --storage.tsdb.retention.time=7d
+    ports:
+      - "${PROMETHEUS_PORT:-9090}:9090"
+    volumes:
+      - ./prometheus/prometheus.yml:/etc/prometheus/prometheus.yml:ro
+      - prometheus_data:/prometheus
+    # Workers and the invariant exporter run on the host (Linux needs this mapping).
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    depends_on: [coordinator, wallet, catalog, audit-ledger]
+    healthcheck:
+      test: ["CMD", "wget", "-qO-", "http://localhost:9090/-/ready"]
+      interval: 10s
+      timeout: 5s
+      retries: 12
+    networks: [backend]
+
+  grafana:
+    image: grafana/grafana:12.1.1
+    restart: unless-stopped
+    ports:
+      - "${GRAFANA_PORT:-3000}:3000"
+    environment:
+      # Local only: anonymous read access to the provisioned dashboard.
+      GF_AUTH_ANONYMOUS_ENABLED: "true"
+      GF_AUTH_ANONYMOUS_ORG_ROLE: Viewer
+      GF_DASHBOARDS_DEFAULT_HOME_DASHBOARD_PATH: /var/lib/grafana/dashboards/ledgermesh-comparison.json
+    volumes:
+      - ./grafana/provisioning:/etc/grafana/provisioning:ro
+      - ./grafana/dashboards:/var/lib/grafana/dashboards:ro
+      - grafana_data:/var/lib/grafana
+    depends_on:
+      prometheus:
+        condition: service_healthy
     networks: [backend]
 
 networks:
@@ -345,4 +406,6 @@ volumes:
   etcd_1_data:
   etcd_2_data:
   etcd_3_data:
+  prometheus_data:
+  grafana_data:
 

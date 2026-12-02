@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import logging
 from collections.abc import Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass
@@ -11,6 +12,7 @@ from datetime import UTC, datetime
 from typing import Protocol
 from uuid import UUID
 
+from ledgermesh_messaging import record_prepared_hold
 from psycopg import connect, sql
 from psycopg.errors import UniqueViolation
 from sqlalchemy import Engine, insert, select, text, update
@@ -22,6 +24,8 @@ from services.wallet.app.db.schema import (
 )
 from services.wallet.app.errors import ParticipantConflict, ParticipantTransactionNotFound
 from services.wallet.app.repository import MAX_VERSION_ATTEMPTS
+
+logger = logging.getLogger(__name__)
 
 
 @dataclass(frozen=True)
@@ -129,6 +133,9 @@ class PostgresWalletParticipantRepository:
 
             if self._prepared_exists(transaction_id):
                 self._finish_prepared(transaction_id, commit=True)
+                record_prepared_hold(
+                    service="wallet", decision="commit", prepared_at=current.updated_at
+                )
             elif not self._effect_exists(transaction_id):
                 raise ParticipantConflict(
                     "No durable prepared Wallet transaction exists to commit.", transaction_id
@@ -156,6 +163,9 @@ class PostgresWalletParticipantRepository:
                 )
             if self._prepared_exists(transaction_id):
                 self._finish_prepared(transaction_id, commit=False)
+                record_prepared_hold(
+                    service="wallet", decision="abort", prepared_at=current.updated_at
+                )
             return self._set_state(transaction_id, "ABORTED")
 
     def get(self, transaction_id: UUID) -> ParticipantRecord:
@@ -261,6 +271,15 @@ class PostgresWalletParticipantRepository:
                 .values(state=state, updated_at=datetime.now(UTC))
                 .returning(*participant_transactions.c)
             ).one()
+        logger.info(
+            "2PC participant is %s",
+            state,
+            extra={
+                "transaction_id": transaction_id,
+                "correlation_id": row.correlation_id,
+                "state": state,
+            },
+        )
         return self._record(row)
 
     def _prepared_exists(self, transaction_id: UUID) -> bool:

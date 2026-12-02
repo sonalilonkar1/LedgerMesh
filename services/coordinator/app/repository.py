@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import logging
 import os
 from dataclasses import dataclass
 from datetime import UTC, datetime
@@ -11,7 +12,15 @@ from functools import lru_cache
 from typing import Protocol
 from uuid import UUID, uuid4
 
-from ledgermesh_messaging import EventEnvelope
+from ledgermesh_messaging import (
+    EventEnvelope,
+    current_trace_context,
+    metrics_on_commit,
+    record_transition,
+    record_transition_on_span,
+    trace_engine,
+)
+from ledgermesh_messaging.safeguards import DEV_DATABASE_PASSWORD, require_safe_database_url
 from ledgermesh_messaging.schema import outbox
 from sqlalchemy import Connection, Engine, create_engine, insert, select, update
 from sqlalchemy.dialects.postgresql import insert as postgresql_insert
@@ -23,6 +32,51 @@ from services.coordinator.app.errors import (
     RedemptionNotFound,
 )
 from services.coordinator.app.models import CreateRedemptionRequest
+
+logger = logging.getLogger(__name__)
+
+
+def log_transition(
+    *,
+    transaction_id: UUID,
+    correlation_id: UUID,
+    coordination_mode: str,
+    from_status: str | None,
+    to_status: str,
+    workflow_step: int,
+    reason: str | None,
+) -> None:
+    """One structured line and one span event per Coordinator state change.
+
+    Shared by the 2PC repository and the Saga machine, so every transition of
+    every redemption is logged with the same fields: ``state`` is the new
+    status and ``from_state`` the previous one. The current span (LM-033)
+    gets the mode and state as attributes and a ``redemption.transition``
+    event, and ``ledgermesh.compensation`` once compensation starts.
+    """
+    record_transition_on_span(
+        coordination_mode=coordination_mode,
+        from_status=from_status,
+        to_status=to_status,
+        workflow_step=workflow_step,
+        reason=reason,
+        transaction_id=transaction_id,
+    )
+    logger.info(
+        "redemption %s -> %s (%s)",
+        from_status or "-",
+        to_status,
+        reason or "",
+        extra={
+            "transaction_id": transaction_id,
+            "correlation_id": correlation_id,
+            "workflow_step": workflow_step,
+            "state": to_status,
+            "from_state": from_status,
+            "coordination_mode": coordination_mode,
+        },
+    )
+
 
 TRANSITIONS: dict[str, frozenset[str]] = {
     "two_phase_commit": frozenset(
@@ -81,6 +135,8 @@ class WorkflowRecord(RedemptionRecord):
     reward_version: int | None = None
     total_points: int | None = None
     workflow_step: int = 0
+    # W3C trace context the redemption was created in (LM-033), if traced.
+    trace_context: dict[str, str] | None = None
 
 
 RECOVERABLE_2PC_STATES = (
@@ -117,15 +173,18 @@ class CoordinatorRepository(Protocol):
 
 
 def database_url() -> str:
-    if override := os.environ.get("COORDINATOR_DATABASE_URL") or os.environ.get("DATABASE_URL"):
-        return override
-    password = os.environ.get("POSTGRES_PASSWORD", "ledgermesh_dev")
-    return f"postgresql+psycopg://coordinator:{password}@coordinator-db:5432/coordinator"
+    url = os.environ.get("COORDINATOR_DATABASE_URL") or os.environ.get("DATABASE_URL")
+    if not url:
+        # An empty POSTGRES_PASSWORD counts as unset (LM-042).
+        password = os.environ.get("POSTGRES_PASSWORD") or DEV_DATABASE_PASSWORD
+        url = f"postgresql+psycopg://coordinator:{password}@coordinator-db:5432/coordinator"
+    # LM-042: the Compose development password is refused outside local/test.
+    return require_safe_database_url(url, setting="COORDINATOR_DATABASE_URL")
 
 
 @lru_cache
 def get_engine(url: str | None = None) -> Engine:
-    return create_engine(url or database_url(), pool_pre_ping=True)
+    return trace_engine(create_engine(url or database_url(), pool_pre_ping=True))
 
 
 def request_hash(request: CreateRedemptionRequest) -> str:
@@ -146,7 +205,8 @@ class PostgresCoordinatorRepository:
     ) -> RedemptionRecord:
         if connection is not None:
             return self._create(connection, idempotency_key, request)
-        with self.engine.begin() as owned_connection:
+        # Metrics are published only after this transaction commits (LM-034).
+        with metrics_on_commit(), self.engine.begin() as owned_connection:
             return self._create(owned_connection, idempotency_key, request)
 
     def _create(
@@ -167,6 +227,7 @@ class PostgresCoordinatorRepository:
                 quantity=request.quantity,
                 coordination_mode=request.coordination_mode,
                 status="REQUESTED",
+                trace_context=current_trace_context(),
             )
             .on_conflict_do_nothing(index_elements=[redemptions.c.idempotency_key])
             .returning(*redemptions.c)
@@ -190,6 +251,16 @@ class PostgresCoordinatorRepository:
                 workflow_step=0,
                 reason="redemption created",
             )
+        )
+        record_transition(mode=request.coordination_mode, from_state=None, to_state="REQUESTED")
+        log_transition(
+            transaction_id=transaction_id,
+            correlation_id=correlation_id,
+            coordination_mode=request.coordination_mode,
+            from_status=None,
+            to_status="REQUESTED",
+            workflow_step=0,
+            reason="redemption created",
         )
         return self._redemption(row)
 
@@ -264,8 +335,11 @@ class PostgresCoordinatorRepository:
     def finalize_with_audit(
         self, transaction_id: UUID, terminal_status: str, reason: str
     ) -> tuple[WorkflowRecord, EventEnvelope]:
-        """Persist terminal state and its audit outbox entry atomically."""
-        with self.engine.begin() as connection:
+        """Persist terminal state and its audit outbox entry atomically.
+
+        The outcome metric is published only once both have committed (LM-034).
+        """
+        with metrics_on_commit(), self.engine.begin() as connection:
             updated = self._transition(connection, transaction_id, terminal_status, reason)
             workflow = self._workflow_row(connection, transaction_id)
             envelope = EventEnvelope(
@@ -306,8 +380,9 @@ class PostgresCoordinatorRepository:
         connection: Connection | None = None,
     ) -> RedemptionRecord:
         if connection is not None:
+            # The caller owns the transaction, so it owns metrics_on_commit too.
             return self._transition(connection, transaction_id, to_status, reason)
-        with self.engine.begin() as owned_connection:
+        with metrics_on_commit(), self.engine.begin() as owned_connection:
             return self._transition(owned_connection, transaction_id, to_status, reason)
 
     def _transition(
@@ -361,6 +436,21 @@ class PostgresCoordinatorRepository:
                 reason=reason,
             )
         )
+        record_transition(
+            mode=current.coordination_mode,
+            from_state=current.status,
+            to_state=to_status,
+            created_at=current.created_at,
+        )
+        log_transition(
+            transaction_id=transaction_id,
+            correlation_id=current.correlation_id,
+            coordination_mode=current.coordination_mode,
+            from_status=current.status,
+            to_status=to_status,
+            workflow_step=next_step,
+            reason=reason,
+        )
         return self._redemption(updated)
 
     def list_transitions(self, transaction_id: UUID) -> list[TransitionRecord]:
@@ -412,6 +502,7 @@ class PostgresCoordinatorRepository:
             reward_version=row.reward_version,
             total_points=row.total_points,
             workflow_step=row.workflow_step,
+            trace_context=getattr(row, "trace_context", None),
         )
 
     def _workflow_row(self, connection: Connection, transaction_id: UUID) -> WorkflowRecord:
