@@ -143,7 +143,13 @@ paths:
       operationId: commitInventoryReservation
       parameters:
         - $ref: "#/components/parameters/TransactionId"
-        - $ref: "#/components/parameters/FencingToken"
+        - name: X-Fencing-Token
+          in: header
+          required: false
+          schema:
+            type: integer
+            minimum: 0
+            default: 0
       responses:
         "200":
           description: Idempotent `COMMITTED` result
@@ -168,7 +174,13 @@ paths:
       operationId: abortInventoryReservation
       parameters:
         - $ref: "#/components/parameters/TransactionId"
-        - $ref: "#/components/parameters/FencingToken"
+        - name: X-Fencing-Token
+          in: header
+          required: false
+          schema:
+            type: integer
+            minimum: 0
+            default: 0
       responses:
         "200":
           description: Idempotent `ABORTED` result; an unknown transaction creates an abort tombstone
