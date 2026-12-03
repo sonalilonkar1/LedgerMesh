@@ -1,3 +1,4 @@
+import asyncio
 import os
 from contextlib import asynccontextmanager
 from functools import lru_cache
@@ -22,6 +23,10 @@ from ledgermesh_messaging.safeguards import (
 )
 
 from services.coordinator.app.errors import CoordinatorError
+from services.coordinator.app.leadership import (
+    EtcdLeadership,
+    leadership_enabled,
+)
 from services.coordinator.app.models import (
     CreateRedemptionRequest,
     InDoubtTransactionView,
@@ -52,15 +57,40 @@ instrument_httpx()  # LM-033: participant and quote calls send traceparent
 @asynccontextmanager
 async def lifespan(_app: FastAPI):
     worker: RecoveryWorker | None = None
+    leadership: EtcdLeadership | None = None
+    saga_stop: asyncio.Event | None = None
+    saga_task: asyncio.Task | None = None
+    if leadership_enabled():
+        leadership = get_coordinator_leadership()
+        leadership.start()
+        # Reuse the API's lease identity: a separate worker process would
+        # compete for the same lease and could make the API step down.
+        from services.coordinator.app.saga_worker import run as run_saga_worker
+
+        saga_stop = asyncio.Event()
+        saga_task = asyncio.create_task(
+            run_saga_worker(saga_stop, leadership=leadership, serve_metrics=False),
+            name="coordinator-saga-worker",
+        )
     if recovery_enabled():
         interval = float(os.environ.get("COORDINATOR_RECOVERY_INTERVAL_SECONDS", "5"))
-        worker = RecoveryWorker(get_two_phase_commit_recovery(), interval)
+        worker = RecoveryWorker(
+            get_two_phase_commit_recovery(),
+            interval,
+            is_leader=(lambda: leadership.is_leader) if leadership else (lambda: True),
+        )
         worker.start()
     try:
         yield
     finally:
         if worker:
             worker.stop()
+        if saga_stop:
+            saga_stop.set()
+        if saga_task:
+            await saga_task
+        if leadership:
+            leadership.stop()
 
 
 app = FastAPI(title="LedgerMesh Redemption Coordinator", version="0.1.0", lifespan=lifespan)
@@ -88,6 +118,26 @@ CoordinatorServiceDependency = Annotated[CoordinatorService, Depends(get_coordin
 
 
 @lru_cache
+def get_coordinator_leadership() -> EtcdLeadership:
+    return EtcdLeadership()
+
+
+CoordinatorLeadershipDependency = Annotated[EtcdLeadership, Depends(get_coordinator_leadership)]
+
+
+def require_leadership(leadership: CoordinatorLeadershipDependency) -> None:
+    if leadership_enabled() and not leadership.is_leader:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="Coordinator is not the active leader; retry the request.",
+            headers={"Retry-After": "2"},
+        )
+
+
+LeadershipGuard = Annotated[None, Depends(require_leadership)]
+
+
+@lru_cache
 def get_two_phase_commit_workflow() -> TwoPhaseCommitWorkflow:
     return default_workflow(PostgresCoordinatorRepository(get_engine()))
 
@@ -98,7 +148,12 @@ TwoPhaseCommitDependency = Annotated[TwoPhaseCommitWorkflow, Depends(get_two_pha
 @lru_cache
 def get_two_phase_commit_recovery() -> TwoPhaseCommitRecovery:
     repository = PostgresCoordinatorRepository(get_engine())
-    return TwoPhaseCommitRecovery(repository, get_two_phase_commit_workflow())
+    leadership = get_coordinator_leadership() if leadership_enabled() else None
+    return TwoPhaseCommitRecovery(
+        repository,
+        get_two_phase_commit_workflow(),
+        is_leader=(lambda: leadership.is_leader) if leadership else (lambda: True),
+    )
 
 
 TwoPhaseCommitRecoveryDependency = Annotated[
@@ -151,6 +206,7 @@ def create_redemption(
     request: CreateRedemptionRequest,
     idempotency_key: IdempotencyKey,
     service: CoordinatorServiceDependency,
+    _leader: LeadershipGuard,
 ) -> RedemptionResponse:
     return service.create(idempotency_key, request)
 
@@ -191,6 +247,7 @@ def execute_two_phase_commit(
     transaction_id: UUID,
     workflow: TwoPhaseCommitDependency,
     _internal: InternalRouteDependency,
+    _leader: LeadershipGuard,
 ) -> RedemptionResponse:
     return RedemptionResponse.model_validate(workflow.execute(transaction_id), from_attributes=True)
 
@@ -215,5 +272,6 @@ def list_in_doubt_transactions(
 def run_two_phase_commit_recovery(
     recovery: TwoPhaseCommitRecoveryDependency,
     _internal: InternalRouteDependency,
+    _leader: LeadershipGuard,
 ) -> RecoveryRunResponse:
     return recovery.run_once()

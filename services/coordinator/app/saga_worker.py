@@ -12,6 +12,7 @@ import asyncio
 import logging
 import os
 import signal
+from contextlib import suppress
 
 import httpx
 from ledgermesh_messaging import (
@@ -32,6 +33,7 @@ from ledgermesh_messaging import (
 )
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
+from services.coordinator.app.leadership import EtcdLeadership, leadership_enabled
 from services.coordinator.app.repository import database_url
 from services.coordinator.app.saga import (
     CoordinatorSagaMachine,
@@ -49,7 +51,64 @@ def bootstrap_servers() -> str:
     return os.environ.get("KAFKA_BOOTSTRAP_SERVERS", "localhost:29092")
 
 
-async def run(stop: asyncio.Event) -> None:
+async def run(
+    stop: asyncio.Event,
+    *,
+    leadership: EtcdLeadership | None = None,
+    serve_metrics: bool = True,
+) -> None:
+    """Run Saga processing, joining the Kafka groups only while leader.
+
+    The API lifespan passes its own lease manager so admission and background
+    processing share one leadership term. Standalone local development keeps
+    the historical ungated mode when leadership is disabled.
+    """
+    if leadership_enabled() and leadership is None:
+        raise RuntimeError(
+            "leadership-enabled Saga processing must be started by the Coordinator API"
+        )
+
+    if leadership is None:
+        await _run_active(stop, is_leader=lambda: True, serve_metrics=serve_metrics)
+        return
+
+    while not stop.is_set():
+        if not leadership.is_leader:
+            with suppress(TimeoutError):
+                await asyncio.wait_for(stop.wait(), timeout=0.2)
+            continue
+
+        active_stop = asyncio.Event()
+        active = asyncio.create_task(
+            _run_active(
+                active_stop,
+                is_leader=lambda: leadership.is_leader,
+                serve_metrics=serve_metrics,
+            )
+        )
+        try:
+            while not stop.is_set() and leadership.is_leader and not active.done():
+                await asyncio.sleep(0.1)
+        finally:
+            active_stop.set()
+            try:
+                await asyncio.wait_for(active, timeout=5)
+            except TimeoutError:
+                active.cancel()
+                with suppress(asyncio.CancelledError):
+                    await active
+            except Exception:
+                logger.exception("leader Saga worker stopped unexpectedly; it will be restarted")
+                with suppress(TimeoutError):
+                    await asyncio.wait_for(stop.wait(), timeout=1)
+
+
+async def _run_active(
+    stop: asyncio.Event,
+    *,
+    is_leader,
+    serve_metrics: bool,
+) -> None:
     policy = RetryPolicy.from_env()  # fails fast on an invalid LM_RETRY_* value
     engine = trace_engine(create_async_engine(database_url(), pool_pre_ping=True))
     sessions = async_sessionmaker(engine, expire_on_commit=False)
@@ -59,14 +118,14 @@ async def run(stop: asyncio.Event) -> None:
     )
     retry_consumer = create_retry_consumer(bootstrap_servers(), *RESULT_TOPICS)
     attempted = []
-    metrics = start_metrics_server("coordinator", 9103)
+    metrics = start_metrics_server("coordinator", 9103) if serve_metrics else None
     try:
         for client in (producer, consumer, retry_consumer):
             attempted.append(client)
             await client.start()
 
         machine = CoordinatorSagaMachine()
-        handler = CoordinatorSagaResultHandler(machine)
+        handler = CoordinatorSagaResultHandler(machine, is_leader=is_leader)
         router = FailureRouter(producer, consumer=CONSUMER_GROUP, policy=policy)
         # Both consumers share the inbox name, so a retried result is still a duplicate.
         inbox, retries = (
@@ -78,7 +137,7 @@ async def run(stop: asyncio.Event) -> None:
             quote_client = HttpCatalogQuoteClient(
                 os.environ.get("CATALOG_URL", "http://localhost:8002"), client
             )
-            starter = SagaStarter(sessions, quote_client, machine)
+            starter = SagaStarter(sessions, quote_client, machine, is_leader=is_leader)
             await asyncio.gather(
                 inbox.run(stop), retries.run(stop), publisher.run(stop), starter.run(stop)
             )
@@ -88,7 +147,8 @@ async def run(stop: asyncio.Event) -> None:
                 await client.stop()
             except Exception:
                 logger.exception("failed to stop %s", type(client).__name__)
-        metrics.close()
+        if metrics is not None:
+            metrics.close()
         await engine.dispose()
 
 
