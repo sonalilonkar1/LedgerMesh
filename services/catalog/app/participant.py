@@ -24,7 +24,7 @@ from services.catalog.app.errors import (
     ParticipantTransactionNotFound,
     StaleFencingToken,
 )
-from services.catalog.app.fencing import accept_fencing_token, fencing_prepare_lock
+from services.catalog.app.fencing import check_fencing_token
 
 logger = logging.getLogger(__name__)
 
@@ -114,16 +114,19 @@ class PostgresCatalogParticipantRepository:
             expected_reward_version,
             expected_point_cost,
         )
-        with (
-            self._transaction_lock(transaction_id),
-            fencing_prepare_lock(
+        with self._transaction_lock(transaction_id):
+            accepted, highest = check_fencing_token(
                 self.engine,
                 fencing_token,
                 transaction_id,
                 "catalog.prepare",
                 "two_phase_commit",
-            ),
-        ):
+            )
+            if not accepted:
+                raise StaleFencingToken(
+                    f"fencing token {fencing_token} is older than accepted token {highest}",
+                    transaction_id,
+                )
             return self._prepare_fenced(
                 transaction_id,
                 correlation_id,
@@ -250,10 +253,9 @@ class PostgresCatalogParticipantRepository:
         return self._record(current)
 
     def _accept_decision_token(self, transaction_id: UUID, command_type: str, token: int) -> None:
-        with self.engine.begin() as connection:
-            accepted, highest = accept_fencing_token(
-                connection, token, transaction_id, command_type, "two_phase_commit"
-            )
+        accepted, highest = check_fencing_token(
+            self.engine, token, transaction_id, command_type, "two_phase_commit"
+        )
         if not accepted:
             raise StaleFencingToken(
                 f"fencing token {token} is older than accepted token {highest}", transaction_id

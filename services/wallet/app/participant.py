@@ -27,7 +27,7 @@ from services.wallet.app.errors import (
     ParticipantTransactionNotFound,
     StaleFencingToken,
 )
-from services.wallet.app.fencing import accept_fencing_token, fencing_prepare_lock
+from services.wallet.app.fencing import check_fencing_token
 from services.wallet.app.repository import MAX_VERSION_ATTEMPTS
 
 logger = logging.getLogger(__name__)
@@ -99,16 +99,19 @@ class PostgresWalletParticipantRepository:
         fencing_token: int = 0,
     ) -> ParticipantRecord:
         expected_hash = request_hash(correlation_id, user_id, points)
-        with (
-            self._transaction_lock(transaction_id),
-            fencing_prepare_lock(
+        with self._transaction_lock(transaction_id):
+            accepted, highest = check_fencing_token(
                 self.engine,
                 fencing_token,
                 transaction_id,
                 "wallet.prepare",
                 "two_phase_commit",
-            ),
-        ):
+            )
+            if not accepted:
+                raise StaleFencingToken(
+                    f"fencing token {fencing_token} is older than accepted token {highest}",
+                    transaction_id,
+                )
             return self._prepare_fenced(
                 transaction_id, correlation_id, user_id, points, fencing_token, expected_hash
             )
@@ -215,10 +218,9 @@ class PostgresWalletParticipantRepository:
         return self._record(current)
 
     def _accept_decision_token(self, transaction_id: UUID, command_type: str, token: int) -> None:
-        with self.engine.begin() as connection:
-            accepted, highest = accept_fencing_token(
-                connection, token, transaction_id, command_type, "two_phase_commit"
-            )
+        accepted, highest = check_fencing_token(
+            self.engine, token, transaction_id, command_type, "two_phase_commit"
+        )
         if not accepted:
             raise StaleFencingToken(
                 f"fencing token {token} is older than accepted token {highest}", transaction_id

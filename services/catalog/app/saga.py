@@ -25,7 +25,7 @@ from services.catalog.app.errors import (
     ReservationConflict,
     RewardNotFound,
 )
-from services.catalog.app.fencing import accept_fencing_token
+from services.catalog.app.fencing import check_fencing_token
 from services.catalog.app.repository import PostgresCatalogRepository
 
 logger = logging.getLogger(__name__)
@@ -131,8 +131,8 @@ class CatalogSagaHandler:
         return [CATALOG_RESULTS.message(reply)]
 
     def apply(self, connection: Connection, command: CatalogCommand) -> EventEnvelope:
-        accepted, highest = accept_fencing_token(
-            connection,
+        accepted, highest = check_fencing_token(
+            self.repository.engine,
             command.envelope.fencing_token or 0,
             command.envelope.transaction_id,
             command.envelope.event_type,

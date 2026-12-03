@@ -63,7 +63,7 @@ from services.wallet.app.errors import (
     OperationConflict,
     WalletNotFound,
 )
-from services.wallet.app.fencing import accept_fencing_token
+from services.wallet.app.fencing import check_fencing_token
 from services.wallet.app.repository import PostgresWalletRepository
 
 logger = logging.getLogger(__name__)
@@ -163,8 +163,8 @@ class WalletSagaHandler:
         return [WALLET_RESULTS.message(reply)]
 
     def apply(self, connection: Connection, command: WalletCommand) -> EventEnvelope:
-        accepted, highest = accept_fencing_token(
-            connection,
+        accepted, highest = check_fencing_token(
+            self.repository.engine,
             command.envelope.fencing_token or 0,
             command.envelope.transaction_id,
             command.envelope.event_type,

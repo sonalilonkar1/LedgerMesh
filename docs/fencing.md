@@ -20,14 +20,17 @@ state is changed. The rejection is written to the participant's
 `stale_fencing_token`, while 2PC prepare returns HTTP 409 so the Coordinator
 records a NO vote and decides abort.
 
-2PC prepares use a shared advisory lock while business preparation is in
-progress, allowing unrelated prepares in the same term to proceed
-concurrently. Advancing the term takes the matching exclusive lock, waits for
-in-flight prepares, advances the high-water mark, and downgrades to shared for
-the new prepare. Saga and 2PC decision-token updates take the exclusive
-transaction-scoped lock, so they cannot advance the term across an in-flight
-prepare. Saga checks execute in the same transaction as their inbox, business
-mutation and outbox result.
+Each prepare, Saga command, and 2PC decision checks the token by atomically
+upserting the participant's singleton high-water row in a short transaction.
+That transaction commits before business work begins; no global advisory or
+high-water row lock is held while waiting on account, inventory, or prepared
+transaction locks. This avoids a lock cycle between a transaction waiting on a
+prepared resource and the decision needed to release that resource.
+
+Saga inbox, business mutation, and outbox result remain atomic in their own
+transaction. The fencing check is a separate short transaction, so a failed
+business attempt can still advance the participant's observed term. As usual,
+a participant rejects an old term after it has observed a newer token.
 
 This is the standard downstream fencing guarantee: an old token is rejected
 after the participant has observed a newer token. It does not prove to a
