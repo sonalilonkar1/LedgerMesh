@@ -40,14 +40,15 @@ class WalletAdapter:
             record.correlation_id,
             record.user_id,
             record.total_points,
+            record.fencing_token,
         )
         return ParticipantVote(result.state)
 
-    def commit(self, transaction_id: UUID) -> None:
-        self.repository.commit(transaction_id)
+    def commit(self, transaction_id: UUID, fencing_token: int = 0) -> None:
+        self.repository.commit(transaction_id, fencing_token)
 
-    def abort(self, transaction_id: UUID) -> None:
-        self.repository.abort(transaction_id)
+    def abort(self, transaction_id: UUID, fencing_token: int = 0) -> None:
+        self.repository.abort(transaction_id, fencing_token)
 
 
 class CatalogAdapter:
@@ -74,14 +75,15 @@ class CatalogAdapter:
             record.quantity,
             record.reward_version,
             record.point_cost,
+            record.fencing_token,
         )
         return ParticipantVote(result.state)
 
-    def commit(self, transaction_id: UUID) -> None:
-        self.repository.commit(transaction_id)
+    def commit(self, transaction_id: UUID, fencing_token: int = 0) -> None:
+        self.repository.commit(transaction_id, fencing_token)
 
-    def abort(self, transaction_id: UUID) -> None:
-        self.repository.abort(transaction_id)
+    def abort(self, transaction_id: UUID, fencing_token: int = 0) -> None:
+        self.repository.abort(transaction_id, fencing_token)
 
 
 @dataclass

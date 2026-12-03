@@ -72,6 +72,7 @@ DEDUCT_POINTS = "wallet.deduct_points"
 REFUND_POINTS = "wallet.refund_points"
 POINTS_DEDUCTED = "wallet.points_deducted"
 DEDUCTION_REJECTED = "wallet.deduction_rejected"
+REFUND_REJECTED = "wallet.refund_rejected"
 POINTS_REFUNDED = "wallet.points_refunded"
 DEDUCT_STEP = 1
 
@@ -349,7 +350,7 @@ class WalletSagaHandler:
     def _rejected(command: WalletCommand, reason: str, detail: str) -> EventEnvelope:
         return result_envelope(
             command,
-            DEDUCTION_REJECTED,
+            REFUND_REJECTED if command.envelope.event_type == REFUND_POINTS else DEDUCTION_REJECTED,
             {
                 "user_id": command.user_id,
                 "points": command.points,

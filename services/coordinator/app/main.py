@@ -143,7 +143,13 @@ LeadershipGuard = Annotated[int, Depends(require_leadership)]
 
 @lru_cache
 def get_two_phase_commit_workflow() -> TwoPhaseCommitWorkflow:
-    return default_workflow(PostgresCoordinatorRepository(get_engine()))
+    leadership = get_coordinator_leadership() if leadership_enabled() else None
+    token = (
+        (lambda: leadership.fencing_token if leadership.is_leader else None) if leadership else None
+    )
+    return default_workflow(
+        PostgresCoordinatorRepository(get_engine()), current_fencing_token=token
+    )
 
 
 TwoPhaseCommitDependency = Annotated[TwoPhaseCommitWorkflow, Depends(get_two_phase_commit_workflow)]

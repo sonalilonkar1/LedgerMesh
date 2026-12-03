@@ -24,7 +24,7 @@ from services.catalog.app.errors import (
     ParticipantTransactionNotFound,
     StaleFencingToken,
 )
-from services.catalog.app.fencing import accept_fencing_token
+from services.catalog.app.fencing import accept_fencing_token, fencing_prepare_lock
 
 logger = logging.getLogger(__name__)
 
@@ -48,9 +48,9 @@ class CatalogParticipantRepository(Protocol):
         fencing_token: int = 0,
     ) -> ParticipantRecord: ...
 
-    def commit(self, transaction_id: UUID) -> ParticipantRecord: ...
+    def commit(self, transaction_id: UUID, fencing_token: int = 0) -> ParticipantRecord: ...
 
-    def abort(self, transaction_id: UUID) -> ParticipantRecord: ...
+    def abort(self, transaction_id: UUID, fencing_token: int = 0) -> ParticipantRecord: ...
 
     def get(self, transaction_id: UUID) -> ParticipantRecord: ...
 
@@ -97,21 +97,6 @@ class PostgresCatalogParticipantRepository:
             )
             connection.close()
 
-    @contextmanager
-    def _fencing_lock(self) -> Iterator[None]:
-        """Serialize new Coordinator terms with an in-flight 2PC prepare."""
-        connection = self.engine.connect().execution_options(isolation_level="AUTOCOMMIT")
-        connection.execute(
-            text("SELECT pg_advisory_lock(hashtextextended('ledgermesh:fencing', 0))")
-        )
-        try:
-            yield
-        finally:
-            connection.execute(
-                text("SELECT pg_advisory_unlock(hashtextextended('ledgermesh:fencing', 0))")
-            )
-            connection.close()
-
     def prepare(
         self,
         transaction_id: UUID,
@@ -129,7 +114,16 @@ class PostgresCatalogParticipantRepository:
             expected_reward_version,
             expected_point_cost,
         )
-        with self._transaction_lock(transaction_id), self._fencing_lock():
+        with (
+            self._transaction_lock(transaction_id),
+            fencing_prepare_lock(
+                self.engine,
+                fencing_token,
+                transaction_id,
+                "catalog.prepare",
+                "two_phase_commit",
+            ),
+        ):
             return self._prepare_fenced(
                 transaction_id,
                 correlation_id,
@@ -152,20 +146,6 @@ class PostgresCatalogParticipantRepository:
         fencing_token: int,
         expected_hash: str,
     ) -> ParticipantRecord:
-        with self.engine.begin() as connection:
-            accepted, highest = accept_fencing_token(
-                connection,
-                fencing_token,
-                transaction_id,
-                "catalog.prepare",
-                "two_phase_commit",
-                acquire_lock=False,
-            )
-        if not accepted:
-            raise StaleFencingToken(
-                f"fencing token {fencing_token} is older than accepted token {highest}",
-                transaction_id,
-            )
         existing = self._load(transaction_id)
         if existing is not None:
             if existing.request_hash is None:
@@ -209,8 +189,9 @@ class PostgresCatalogParticipantRepository:
             ) from error
         return self._set_state(transaction_id, vote)
 
-    def commit(self, transaction_id: UUID) -> ParticipantRecord:
+    def commit(self, transaction_id: UUID, fencing_token: int = 0) -> ParticipantRecord:
         with self._transaction_lock(transaction_id):
+            self._accept_decision_token(transaction_id, "catalog.commit", fencing_token)
             current = self._load(transaction_id)
             if current is None:
                 raise ParticipantTransactionNotFound(
@@ -233,8 +214,9 @@ class PostgresCatalogParticipantRepository:
                 )
             return self._set_state(transaction_id, "COMMITTED")
 
-    def abort(self, transaction_id: UUID) -> ParticipantRecord:
+    def abort(self, transaction_id: UUID, fencing_token: int = 0) -> ParticipantRecord:
         with self._transaction_lock(transaction_id):
+            self._accept_decision_token(transaction_id, "catalog.abort", fencing_token)
             current = self._load(transaction_id)
             if current is None:
                 with self.engine.begin() as connection:
@@ -266,6 +248,16 @@ class PostgresCatalogParticipantRepository:
                 "The transaction is unknown to the Catalog participant.", transaction_id
             )
         return self._record(current)
+
+    def _accept_decision_token(self, transaction_id: UUID, command_type: str, token: int) -> None:
+        with self.engine.begin() as connection:
+            accepted, highest = accept_fencing_token(
+                connection, token, transaction_id, command_type, "two_phase_commit"
+            )
+        if not accepted:
+            raise StaleFencingToken(
+                f"fencing token {token} is older than accepted token {highest}", transaction_id
+            )
 
     def _insert_claim(
         self,

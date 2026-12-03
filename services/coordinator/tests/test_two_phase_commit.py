@@ -82,18 +82,23 @@ class FakeWallet:
     def __init__(self, vote="PREPARED", fail_final=False, fail_prepare=False):
         self.vote, self.fail_final, self.fail_prepare = vote, fail_final, fail_prepare
         self.log = None
+        self.prepare_tokens = []
+        self.decision_tokens = []
 
     def prepare(self, _record):
+        self.prepare_tokens.append(_record.fencing_token)
         if self.fail_prepare:
             raise ParticipantUnavailable("timeout")
         return ParticipantVote(self.vote)
 
-    def commit(self, _transaction_id):
+    def commit(self, _transaction_id, _fencing_token=0):
+        self.decision_tokens.append(_fencing_token)
         self.log.append("wallet:commit")
         if self.fail_final:
             raise ParticipantUnavailable("timeout")
 
-    def abort(self, _transaction_id):
+    def abort(self, _transaction_id, _fencing_token=0):
+        self.decision_tokens.append(_fencing_token)
         self.log.append("wallet:abort")
         if self.fail_final:
             raise ParticipantUnavailable("timeout")
@@ -103,12 +108,14 @@ class FakeCatalog(FakeWallet):
     def quote(self, _reward_id):
         return RewardQuote(point_cost=100, version=0)
 
-    def commit(self, _transaction_id):
+    def commit(self, _transaction_id, _fencing_token=0):
+        self.decision_tokens.append(_fencing_token)
         self.log.append("catalog:commit")
         if self.fail_final:
             raise ParticipantUnavailable("timeout")
 
-    def abort(self, _transaction_id):
+    def abort(self, _transaction_id, _fencing_token=0):
+        self.decision_tokens.append(_fencing_token)
         self.log.append("catalog:abort")
         if self.fail_final:
             raise ParticipantUnavailable("timeout")
@@ -131,6 +138,48 @@ def test_all_yes_persists_commit_decision_before_final_messages_and_audits():
     assert decision < repository.log.index("wallet:commit")
     assert decision < repository.log.index("catalog:commit")
     assert repository.log[-1] == "persist:COMMITTED+outbox"
+
+
+def test_each_prepare_uses_the_current_leader_term_not_the_creation_term():
+    repository = FakeRepository()
+    repository.record = repository.record.__class__(
+        **(repository.record.__dict__ | {"fencing_token": 4})
+    )
+    wallet = FakeWallet()
+    catalog = FakeCatalog()
+    wallet.log = catalog.log = repository.log
+    tokens = iter((9, 10, 11, 12))
+    workflow = TwoPhaseCommitWorkflow(
+        repository, wallet, catalog, current_fencing_token=lambda: next(tokens)
+    )
+
+    result = workflow.execute(repository.record.transaction_id)
+
+    assert result.status == "COMMITTED"
+    assert wallet.prepare_tokens == [9]
+    assert catalog.prepare_tokens == [10]
+    assert wallet.decision_tokens == [11]
+    assert catalog.decision_tokens == [12]
+
+
+def test_recovery_decisions_use_the_current_leader_term():
+    repository = FakeRepository()
+    repository.record = repository.record.__class__(
+        **(repository.record.__dict__ | {"status": "COMMIT_DECIDED", "fencing_token": 4})
+    )
+    wallet = FakeWallet()
+    catalog = FakeCatalog()
+    wallet.log = catalog.log = repository.log
+    tokens = iter((9, 10))
+    workflow = TwoPhaseCommitWorkflow(
+        repository, wallet, catalog, current_fencing_token=lambda: next(tokens)
+    )
+
+    result = workflow.recover(repository.record.transaction_id)
+
+    assert result.status == "COMMITTED"
+    assert wallet.decision_tokens == [9]
+    assert catalog.decision_tokens == [10]
 
 
 def test_no_vote_or_prepare_timeout_persists_abort_before_abort_messages():

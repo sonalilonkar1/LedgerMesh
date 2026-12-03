@@ -61,7 +61,7 @@ def saga_db(database_url: str, engine: Engine):
     return engine
 
 
-def create(repository: PostgresCoordinatorRepository):
+def create(repository: PostgresCoordinatorRepository, fencing_token: int = 0):
     return repository.create(
         f"saga-{uuid4()}",
         CreateRedemptionRequest(
@@ -70,6 +70,7 @@ def create(repository: PostgresCoordinatorRepository):
             quantity=2,
             coordination_mode="saga",
         ),
+        fencing_token=fencing_token,
     )
 
 
@@ -85,11 +86,13 @@ def messages(engine: Engine):
         return connection.execute(select(outbox).order_by(outbox.c.id)).all()
 
 
-async def start(database_url, transaction_id):
+async def start(database_url, transaction_id, current_fencing_token=None):
     async_engine = create_async_engine(database_url)
     sessions = async_sessionmaker(async_engine, expire_on_commit=False)
     try:
-        count = await SagaStarter(sessions, FakeQuotes(), CoordinatorSagaMachine()).run_once()
+        count = await SagaStarter(
+            sessions, FakeQuotes(), CoordinatorSagaMachine(current_fencing_token)
+        ).run_once()
         assert count == 1
     finally:
         await async_engine.dispose()
@@ -115,7 +118,15 @@ async def run_starter_twice(database_url, quotes, **kwargs):
         await async_engine.dispose()
 
 
-def result(current, event_type: str, *, aggregate_type: str, aggregate_id: str, payload=None):
+def result(
+    current,
+    event_type: str,
+    *,
+    aggregate_type: str,
+    aggregate_id: str,
+    payload=None,
+    fencing_token: int = 0,
+):
     return EventEnvelope(
         event_type=event_type,
         transaction_id=current.transaction_id,
@@ -125,11 +136,16 @@ def result(current, event_type: str, *, aggregate_type: str, aggregate_id: str, 
         aggregate_id=aggregate_id,
         aggregate_version=1,
         workflow_step=current.workflow_step,
+        fencing_token=fencing_token,
         payload=payload or {},
     )
 
 
-async def consume(database_url: str, envelope: EventEnvelope):
+async def consume(
+    database_url: str,
+    envelope: EventEnvelope,
+    current_fencing_token=None,
+):
     async_engine = create_async_engine(database_url)
     sessions = async_sessionmaker(async_engine, expire_on_commit=False)
     try:
@@ -138,7 +154,7 @@ async def consume(database_url: str, envelope: EventEnvelope):
             sessions,
             CONSUMER,
             envelope,
-            CoordinatorSagaResultHandler(CoordinatorSagaMachine()),
+            CoordinatorSagaResultHandler(CoordinatorSagaMachine(current_fencing_token)),
         )
     finally:
         await async_engine.dispose()
@@ -208,6 +224,85 @@ def test_starter_persists_quote_transition_command_and_audits(database_url, saga
     command = queued[-1].envelope
     assert command["event_type"] == "wallet.deduct_points"
     assert command["payload"] == {"user_id": "user-alice", "points": 200}
+
+
+def test_failover_stamps_new_term_and_stale_refund_retry_reaches_compensated(database_url, saga_db):
+    repository = PostgresCoordinatorRepository(saga_db)
+    created = create(repository, fencing_token=4)
+    active_term = [4]
+    asyncio.run(start(database_url, created.transaction_id, lambda: active_term[0]))
+    current = row(saga_db, created.transaction_id)
+    assert messages(saga_db)[-1].envelope["fencing_token"] == 4
+
+    # Complete the old-term deduction and reservation; the first refund is
+    # also created under term A.
+    asyncio.run(
+        consume(
+            database_url,
+            result(
+                current,
+                "wallet.points_deducted",
+                aggregate_type="wallet",
+                aggregate_id=current.user_id,
+                fencing_token=4,
+            ),
+            lambda: active_term[0],
+        )
+    )
+    current = row(saga_db, created.transaction_id)
+    asyncio.run(
+        consume(
+            database_url,
+            result(
+                current,
+                "catalog.reservation_rejected",
+                aggregate_type="reward",
+                aggregate_id=current.reward_id,
+                fencing_token=4,
+            ),
+            lambda: active_term[0],
+        )
+    )
+    stale_refund = messages(saga_db)[-1].envelope
+    assert stale_refund["event_type"] == "wallet.refund_points"
+    assert stale_refund["fencing_token"] == 4
+
+    # Term B receives the stale refund rejection and emits a fresh term-B
+    # refund, then accepts its result and reaches a terminal state.
+    active_term[0] = 5
+    current = row(saga_db, created.transaction_id)
+    asyncio.run(
+        consume(
+            database_url,
+            result(
+                current,
+                "wallet.refund_rejected",
+                aggregate_type="wallet",
+                aggregate_id=current.user_id,
+                fencing_token=4,
+                payload={"reason": "stale_fencing_token"},
+            ),
+            lambda: active_term[0],
+        )
+    )
+    retry = messages(saga_db)[-1].envelope
+    assert retry["event_type"] == "wallet.refund_points"
+    assert retry["fencing_token"] == 5
+    current = row(saga_db, created.transaction_id)
+    asyncio.run(
+        consume(
+            database_url,
+            result(
+                current,
+                "wallet.points_refunded",
+                aggregate_type="wallet",
+                aggregate_id=current.user_id,
+                fencing_token=5,
+            ),
+            lambda: active_term[0],
+        )
+    )
+    assert row(saga_db, created.transaction_id).status == "COMPENSATED"
 
 
 def test_happy_path_resumes_from_durable_state_after_each_restart(database_url, saga_db):

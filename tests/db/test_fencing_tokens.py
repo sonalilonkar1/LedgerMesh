@@ -1,5 +1,7 @@
 """LM-039: participant fencing tokens are monotonic and stale terms are audited."""
 
+from concurrent.futures import ThreadPoolExecutor
+from threading import Barrier
 from uuid import uuid4
 
 import pytest
@@ -96,6 +98,41 @@ def test_catalog_2pc_prepare_rejects_a_token_below_the_persisted_high_watermark(
         assert connection.scalar(select(catalog_rejections.c.id)) is not None
 
 
+@pytest.mark.parametrize(
+    ("service", "repository_type", "rejections"),
+    [
+        ("wallet", PostgresWalletParticipantRepository, wallet_rejections),
+        ("catalog", PostgresCatalogParticipantRepository, catalog_rejections),
+    ],
+)
+def test_2pc_recovery_decision_rejects_old_terms_and_accepts_new_term(
+    service, repository_type, rejections, database_url, engine
+) -> None:
+    upgrade(service, database_url)
+    transaction_id = uuid4()
+    repository = repository_type(engine)
+    if service == "wallet":
+        with engine.begin() as connection:
+            wallet_accept(connection, 10, transaction_id, "wallet.prepare", "two_phase_commit")
+    else:
+        with engine.begin() as connection:
+            catalog_accept(connection, 10, transaction_id, "catalog.prepare", "two_phase_commit")
+
+    with pytest.raises((WalletStaleFencingToken, CatalogStaleFencingToken)):
+        repository._accept_decision_token(transaction_id, f"{service}.commit", 9)
+
+    repository._accept_decision_token(transaction_id, f"{service}.commit", 11)
+    with engine.connect() as connection:
+        assert (
+            connection.scalar(
+                select(rejections.c.supplied_token).where(
+                    rejections.c.transaction_id == transaction_id
+                )
+            )
+            == 9
+        )
+
+
 def test_wallet_saga_rejects_and_audits_a_stale_command(database_url, engine) -> None:
     upgrade("wallet", database_url)
     transaction_id = uuid4()
@@ -121,6 +158,69 @@ def test_wallet_saga_rejects_and_audits_a_stale_command(database_url, engine) ->
     assert reply.payload["reason"] == "stale_fencing_token"
     with engine.connect() as connection:
         assert connection.scalar(select(wallet_rejections.c.id)) is not None
+
+
+def test_wallet_stale_refund_uses_refund_specific_rejection(database_url, engine) -> None:
+    upgrade("wallet", database_url)
+    transaction_id = uuid4()
+    with engine.begin() as connection:
+        wallet_accept(connection, 10, transaction_id, "wallet.refund_points", "saga")
+    command = EventEnvelope(
+        event_type="wallet.refund_points",
+        transaction_id=transaction_id,
+        correlation_id=uuid4(),
+        causation_id=uuid4(),
+        aggregate_type="wallet",
+        aggregate_id="user-1",
+        workflow_step=3,
+        fencing_token=9,
+        payload={"user_id": "user-1", "points": 10},
+    )
+
+    with engine.begin() as connection:
+        reply = WalletSagaHandler(PostgresWalletRepository(engine)).apply(
+            connection, parse_wallet_command(command)
+        )
+
+    assert reply.event_type == "wallet.refund_rejected"
+    assert reply.payload["reason"] == "stale_fencing_token"
+
+
+@pytest.mark.parametrize("service", ["wallet", "catalog"])
+def test_same_term_2pc_prepares_are_not_globally_serialized(
+    service, database_url, engine, monkeypatch
+) -> None:
+    upgrade(service, database_url)
+    barrier = Barrier(2)
+    if service == "wallet":
+        repository = PostgresWalletParticipantRepository(engine)
+
+        def prepare_business(_transaction_id, _user_id, _points):
+            barrier.wait(timeout=4)
+            return "ABORTED"
+
+        monkeypatch.setattr(repository, "_prepare_business_transaction", prepare_business)
+        operations = [
+            lambda: repository.prepare(uuid4(), uuid4(), "user-a", 1, 10),
+            lambda: repository.prepare(uuid4(), uuid4(), "user-b", 1, 10),
+        ]
+    else:
+        repository = PostgresCatalogParticipantRepository(engine)
+
+        def prepare_business(_transaction_id, _reward_id, _quantity, _version, _point_cost):
+            barrier.wait(timeout=4)
+            return "ABORTED"
+
+        monkeypatch.setattr(repository, "_prepare_business_transaction", prepare_business)
+        operations = [
+            lambda: repository.prepare(uuid4(), uuid4(), "reward-a", 1, 0, 1, 10),
+            lambda: repository.prepare(uuid4(), uuid4(), "reward-b", 1, 0, 1, 10),
+        ]
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        results = list(pool.map(lambda operation: operation(), operations))
+
+    assert [record.state for record in results] == ["ABORTED", "ABORTED"]
 
 
 def test_catalog_saga_rejects_and_audits_a_stale_command(database_url, engine) -> None:

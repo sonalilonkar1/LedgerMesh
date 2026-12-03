@@ -16,6 +16,7 @@ class FakeParticipantRepository:
     def __init__(self) -> None:
         self.records: dict[UUID, ParticipantRecord] = {}
         self.requests: dict[UUID, tuple] = {}
+        self.fencing_tokens: list[int] = []
 
     def prepare(
         self,
@@ -44,7 +45,8 @@ class FakeParticipantRepository:
         self.records[transaction_id] = ParticipantRecord(transaction_id, state, datetime.now(UTC))
         return self.records[transaction_id]
 
-    def commit(self, transaction_id):
+    def commit(self, transaction_id, fencing_token=0):
+        self.fencing_tokens.append(fencing_token)
         record = self.get(transaction_id)
         if record.state == "ABORTED":
             raise ParticipantConflict("Already aborted.", transaction_id)
@@ -53,7 +55,8 @@ class FakeParticipantRepository:
         )
         return self.records[transaction_id]
 
-    def abort(self, transaction_id):
+    def abort(self, transaction_id, fencing_token=0):
+        self.fencing_tokens.append(fencing_token)
         record = self.records.get(transaction_id)
         if record is not None and record.state == "COMMITTED":
             raise ParticipantConflict("Already committed.", transaction_id)
@@ -89,7 +92,7 @@ def payload(*, correlation_id=None, quantity=1, version=0, cost=100):
 
 
 def test_legacy_prepare_request_without_fencing_token_defaults_to_zero():
-    client, _ = client_and_repository()
+    client, repository = client_and_repository()
     request = payload()
     request.pop("fencing_token")
 
@@ -99,19 +102,21 @@ def test_legacy_prepare_request_without_fencing_token_defaults_to_zero():
 
 
 def test_prepare_status_and_commit_are_idempotent():
-    client, _ = client_and_repository()
+    client, repository = client_and_repository()
     transaction_id, correlation_id = uuid4(), uuid4()
     request = payload(correlation_id=correlation_id)
 
     first = client.post(f"/v1/transactions/{transaction_id}/prepare", json=request)
     retry = client.post(f"/v1/transactions/{transaction_id}/prepare", json=request)
-    committed = client.post(f"/v1/transactions/{transaction_id}/commit")
-    repeated = client.post(f"/v1/transactions/{transaction_id}/commit")
+    headers = {"X-Fencing-Token": "17"}
+    committed = client.post(f"/v1/transactions/{transaction_id}/commit", headers=headers)
+    repeated = client.post(f"/v1/transactions/{transaction_id}/commit", headers=headers)
     status = client.get(f"/v1/transactions/{transaction_id}")
 
     assert first.json() == retry.json()
     assert first.json()["participant"] == "catalog"
     assert committed.json()["state"] == repeated.json()["state"] == "COMMITTED"
+    assert repository.fencing_tokens == [17, 17]
     assert status.json()["state"] == "COMMITTED"
 
 
