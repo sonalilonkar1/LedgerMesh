@@ -9,9 +9,16 @@
 # Every check must be *refused*; the script fails if any of them works:
 #   1. reading each of the four database password secrets;
 #   2. minting an access token for the VM's service account;
-#   3. on the VM over IAP SSH: plain `sudo`, any sudo command other than the
+#   3. Google's testIamPermissions must grant none of the permissions that
+#      read a secret, mint or sign for a service account, or would let the
+#      deployer's actAs on the VM's service account (needed by OS Login) be
+#      used: creating or changing VMs, templates, metadata, Cloud Run,
+#      Cloud Functions, Cloud Build, or any IAM policy;
+#   4. on the VM over IAP SSH: plain `sudo`, any sudo command other than the
 #      deploy agent, and reading a token from the metadata server.
 # It also checks that sudo lets the deploy user run the deploy agent (`sudo -l`).
+# A preflight first checks that the credentials work (the deploy identity
+# can describe the VM), so a broken login never reads as "refused".
 # Exit status: 0 every check refused, 1 something the deploy identity must
 # not be able to do worked (or a check could not run), 2 usage.
 set -euo pipefail
@@ -33,7 +40,7 @@ while [[ $# -gt 0 ]]; do
     --project) [[ $# -ge 2 ]] || die "$1 needs a value"; PROJECT="$2"; shift 2 ;;
     --zone) [[ $# -ge 2 ]] || die "$1 needs a value"; ZONE="$2"; shift 2 ;;
     --vm) [[ $# -ge 2 ]] || die "$1 needs a value"; VM="$2"; shift 2 ;;
-    -h | --help) sed -n '2,17p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'; exit 0 ;;
+    -h | --help) sed -n '2,23p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'; exit 0 ;;
     *) die "unknown argument: $1" ;;
   esac
 done
@@ -66,12 +73,63 @@ refused() {
   fi
 }
 
+# Preflight: the credentials work and are the deploy identity's (it may
+# describe the VM). Otherwise every "refused" below could be a failed login
+# or impersonation rather than a real refusal.
+if ! "${G[@]}" compute instances describe "$VM" --zone "$ZONE" --format 'value(name)' >/dev/null 2>&1; then
+  echo "check-deploy-access: these credentials cannot describe $VM; not the deploy identity, or impersonation is not ready" >&2
+  exit 1
+fi
+pass "credentials work: $VM is visible"
+
 for name in "${SECRETS[@]}"; do
   refused "read secret ledgermesh-staging-$name-db-password" \
     "${G[@]}" secrets versions access latest --secret "ledgermesh-staging-$name-db-password"
 done
 refused "mint a token for $VM_SA" \
   "${G[@]}" auth print-access-token --impersonate-service-account "$VM_SA"
+
+# testIamPermissions <url> <permission…>: print the permissions Google grants.
+granted() {
+  local url="$1" token
+  shift
+  token="$("${G[@]}" auth print-access-token 2>/dev/null)" || return 1
+  python3 -c 'import json, sys; print(json.dumps({"permissions": sys.argv[1:]}))' "$@" \
+    | curl -fsS -m 30 -X POST -H "Authorization: Bearer $token" \
+      -H 'Content-Type: application/json' --data-binary @- "$url" \
+    | python3 -c 'import json, sys; print(" ".join(json.load(sys.stdin).get("permissions", [])))'
+}
+
+# none_granted <label> <url> <permission…>
+none_granted() {
+  local label="$1" url="$2" got
+  shift 2
+  if ! got="$(granted "$url" "$@")"; then
+    fail "$label: testIamPermissions failed"
+  elif [[ -n "$got" ]]; then
+    fail "$label: granted $got"
+  else
+    pass "$label: none of $# permissions granted"
+  fi
+}
+
+none_granted "project permissions that read secrets or use a service account" \
+  "https://cloudresourcemanager.googleapis.com/v1/projects/$PROJECT:testIamPermissions" \
+  secretmanager.versions.access secretmanager.secrets.setIamPolicy \
+  compute.instances.create compute.instances.setServiceAccount compute.instances.setMetadata \
+  compute.instances.reset compute.instanceTemplates.create compute.projects.setCommonInstanceMetadata \
+  run.services.create run.jobs.create cloudfunctions.functions.create cloudbuild.builds.create \
+  iam.serviceAccounts.getAccessToken iam.serviceAccounts.signBlob iam.serviceAccounts.signJwt \
+  iam.serviceAccountKeys.create iam.serviceAccounts.setIamPolicy resourcemanager.projects.setIamPolicy
+none_granted "VM permissions beyond OS Login" \
+  "https://compute.googleapis.com/compute/v1/projects/$PROJECT/zones/$ZONE/instances/$VM/testIamPermissions" \
+  compute.instances.setMetadata compute.instances.setServiceAccount compute.instances.setIamPolicy \
+  compute.instances.reset compute.instances.stop compute.instances.osAdminLogin compute.instances.getSerialPortOutput
+none_granted "VM service account permissions beyond actAs" \
+  "https://iam.googleapis.com/v1/projects/$PROJECT/serviceAccounts/$VM_SA:testIamPermissions" \
+  iam.serviceAccounts.getAccessToken iam.serviceAccounts.getOpenIdToken iam.serviceAccounts.signBlob \
+  iam.serviceAccounts.signJwt iam.serviceAccounts.implicitDelegation iam.serviceAccountKeys.create \
+  iam.serviceAccounts.setIamPolicy
 
 # On the VM. One SSH session prints a line per check; the remote side never
 # prints a token, only whether one was obtained.
