@@ -435,15 +435,20 @@ def test_wif_condition_restricts_to_this_repository_main_and_staging(gcloud):
 
 DEPLOYER = "serviceAccount:ledgermesh-deployer@ledgermesh-staging.iam.gserviceaccount.com"
 # Roles that would let the deploy identity read a database password: directly,
-# as root on the VM (which can use the VM's service account), or by acting as
-# or minting tokens for the VM's service account.
+# as root on the VM (which can use the VM's service account), by minting tokens
+# for the VM's service account, or by attaching that service account (actAs,
+# which OS Login needs) to a VM or metadata the deployer controls.
 SECRET_PATHS = {
     "roles/owner",
     "roles/editor",
     "roles/compute.admin",
+    "roles/compute.instanceAdmin",
     "roles/compute.instanceAdmin.v1",
+    "roles/run.admin",
+    "roles/run.developer",
+    "roles/cloudfunctions.developer",
+    "roles/cloudbuild.builds.editor",
     "roles/compute.osAdminLogin",
-    "roles/iam.serviceAccountUser",
     "roles/iam.serviceAccountTokenCreator",
     "roles/iam.workloadIdentityUser",
     "roles/secretmanager.admin",
@@ -474,7 +479,11 @@ def test_deployer_gets_least_privilege(gcloud):
         ("instance", "roles/compute.osLogin"),
         ("project", "roles/compute.viewer"),
         ("project", "roles/iap.tunnelResourceAccessor"),
+        ("service-account", "roles/iam.serviceAccountUser"),
     ]
+    # actAs (OS Login requires it) is granted on the VM's service account only.
+    (act_as,) = find(cmds, "roles/iam.serviceAccountUser")
+    assert "ledgermesh-staging-vm@ledgermesh-staging.iam.gserviceaccount.com" in act_as
     (impersonation,) = find(cmds, "roles/iam.workloadIdentityUser")
     assert flag(impersonation, "--member")[0].endswith(
         "/workloadIdentityPools/github/attribute.repository/sonalilonkar1/LedgerMesh"
@@ -494,17 +503,18 @@ def test_deploy_identity_cannot_reach_secrets_or_the_vm_service_account(gcloud):
         granted = {role for _, role in deployer_grants(cmds)}
         assert not granted & SECRET_PATHS, granted & SECRET_PATHS
         assert not [cmd for cmd in cmds if "secrets" in cmd and DEPLOYER in cmd]
-        # Nothing is granted on the VM's service account to the deployer.
-        assert not [
-            cmd
+        # On the VM's service account the deployer gets actAs only.
+        assert {
+            flag(cmd, "--role")[0]
             for cmd in cmds
             if "service-accounts" in cmd
             and "add-iam-policy-binding" in cmd
+            and DEPLOYER in cmd
             and "ledgermesh-staging-vm@ledgermesh-staging.iam.gserviceaccount.com" in cmd
-        ]
+        } == {"roles/iam.serviceAccountUser"}
 
 
-def test_wif_removes_root_and_act_as_grants_from_earlier_runs(gcloud):
+def test_wif_removes_the_root_grant_from_earlier_runs(gcloud):
     result, calls = gcloud(
         "bootstrap-wif.sh",
         present=True,
@@ -519,10 +529,7 @@ def test_wif_removes_root_and_act_as_grants_from_earlier_runs(gcloud):
         for call in calls
         if "remove-iam-policy-binding" in call
     )
-    assert removed == [
-        (False, "roles/iam.serviceAccountUser"),
-        (True, "roles/compute.osAdminLogin"),
-    ]
+    assert removed == [(True, "roles/compute.osAdminLogin")]
 
 
 def test_wif_names_the_deploy_os_login_user_for_the_vm(gcloud):

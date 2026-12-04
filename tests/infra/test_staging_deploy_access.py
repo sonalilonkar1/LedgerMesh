@@ -30,12 +30,33 @@ joined = " ".join(args)
 if "compute ssh" in joined:
     print(os.environ["FAKE_VM"])
     sys.exit(0)
+if "print-access-token" in joined and "ledgermesh-staging-vm@" not in joined:
+    print("deployer-token")
+    sys.exit(0)
+if "instances describe" in joined and not os.environ.get("FAKE_NO_LOGIN"):
+    print("ledgermesh-staging")
+    sys.exit(0)
 allow = os.environ.get("FAKE_ALLOW")
 if allow and allow in joined:
     print("value")
     sys.exit(0)
 sys.stderr.write("ERROR: (gcloud) PERMISSION_DENIED: Permission denied on resource.\\n")
 sys.exit(1)
+"""
+
+# Fake curl for testIamPermissions: FAKE_GRANTED='{"<url part>": ["perm", ...]}'.
+FAKE_CURL = f"""#!{sys.executable}
+import json, os, sys
+
+args = sys.argv[1:]
+url = args[-1]
+assert "Authorization: Bearer deployer-token" in args, args
+asked = json.load(sys.stdin)["permissions"]
+granted = []
+for part, perms in json.loads(os.environ.get("FAKE_GRANTED", "{{}}")).items():
+    if part in url:
+        granted += [p for p in perms if p in asked]
+print(json.dumps({{"permissions": granted}} if granted else {{}}))
 """
 
 REFUSED_VM = "sudo=refused\nsudo-other=refused\nmetadata-token=refused\nagent=allowed"
@@ -46,6 +67,7 @@ def check(tmp_path: Path):
     bin_dir = tmp_path / "bin"
     bin_dir.mkdir()
     install(bin_dir / "gcloud", FAKE_GCLOUD)
+    install(bin_dir / "curl", FAKE_CURL)
     log = tmp_path / "gcloud.log"
 
     def run(*args: str, **fake: str):
@@ -78,7 +100,7 @@ def test_passes_when_every_path_to_a_secret_is_refused(check):
         for name in ("audit-ledger", "catalog", "coordinator", "wallet")
     ]
     assert all("--impersonate-service-account" in call for call in calls)
-    assert result.stdout.count("ok    ") == 9
+    assert result.stdout.count("ok    ") == 13
 
 
 @pytest.mark.parametrize(
@@ -117,3 +139,27 @@ def test_fails_when_the_deploy_agent_cannot_run(check):
 
     assert result.returncode == 1
     assert "deploy agent could not run" in result.stdout
+
+
+def test_fails_when_the_credentials_do_not_work_instead_of_reporting_refusals(check):
+    result, calls = check(FAKE_NO_LOGIN="1")
+
+    assert result.returncode == 1
+    assert "refused" not in result.stdout
+    assert not [call for call in calls if "secrets" in call]
+
+
+@pytest.mark.parametrize(
+    ("resource", "permission"),
+    [
+        ("cloudresourcemanager", "compute.instances.create"),
+        ("cloudresourcemanager", "secretmanager.versions.access"),
+        ("instances/ledgermesh-staging", "compute.instances.setMetadata"),
+        ("serviceAccounts/ledgermesh-staging-vm", "iam.serviceAccounts.getAccessToken"),
+    ],
+)
+def test_fails_when_google_grants_a_permission_that_reaches_a_secret(check, resource, permission):
+    result, _ = check(FAKE_GRANTED=json.dumps({resource: [permission]}))
+
+    assert result.returncode == 1
+    assert f"granted {permission}" in result.stdout

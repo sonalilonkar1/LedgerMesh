@@ -13,16 +13,19 @@
 # cannot obtain credentials. The environment's own main-only branch rule then
 # also gates Google access.
 #
-# The deploy service account has no Secret Manager role and cannot act as
-# (or mint tokens for) the VM's service account. Its permissions are: IAP
-# SSH to port 22 of the VM, plain OS Login on the VM (no sudo), and Compute
-# metadata reads. On the VM, a sudoers rule installed by vm-startup.sh lets
+# The deploy service account has no Secret Manager role and cannot mint
+# tokens for the VM's service account. Its permissions are: IAP SSH to port
+# 22 of the VM, plain OS Login on the VM (no sudo), Compute metadata reads,
+# and serviceAccountUser on the VM's service account only, because OS Login
+# refuses every login to a VM that runs as a service account without it.
+# actAs alone does nothing: the deployer has no permission that attaches a
+# service account to anything (create or change a VM, set metadata, ...),
+# which check-deploy-access.sh verifies. On the VM, a sudoers rule installed by vm-startup.sh lets
 # its OS Login user run exactly one program as root: the deploy agent
 # (deploy-agent.sh), which deploys only commits already on main, fetched
 # from GitHub by the agent itself. Non-root users cannot reach the metadata
 # server, so the deploy user cannot obtain the VM service account's token.
-# Re-runs remove the OS Login admin and serviceAccountUser grants that
-# earlier versions of this script made.
+# Re-runs remove the OS Login admin grant that earlier versions made.
 #
 # Run provision.sh up first; the VM and its service account must exist.
 # Prints the values for the GitHub `staging` environment variables.
@@ -64,7 +67,7 @@ die() {
 }
 
 usage() {
-  sed -n '2,28p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'
+  sed -n '2,31p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'
 }
 
 COMMAND="up"
@@ -247,17 +250,16 @@ up() {
     --condition "$SSH_CONDITION"
   run_iam "${G[@]}" projects add-iam-policy-binding "$PROJECT" \
     --member "serviceAccount:$DEPLOY_SA" --role roles/compute.viewer --condition None
-  # Grants made by earlier versions of this script: root on the VM, and
-  # acting as the VM service account.
+  # OS Login requires actAs on the service account of the VM it logs in to
+  # (without it sshd answers "does not have login permission"). See the header.
+  run_iam "${G[@]}" iam service-accounts add-iam-policy-binding "$VM_SA" \
+    --member "serviceAccount:$DEPLOY_SA" --role roles/iam.serviceAccountUser
+
+  # Granted by earlier versions of this script: root on the VM.
   if has_binding "serviceAccount:$DEPLOY_SA" roles/compute.osAdminLogin \
     compute instances get-iam-policy "$VM" --zone "$ZONE"; then
     run_iam "${G[@]}" compute instances remove-iam-policy-binding "$VM" --zone "$ZONE" \
       --member "serviceAccount:$DEPLOY_SA" --role roles/compute.osAdminLogin
-  fi
-  if has_binding "serviceAccount:$DEPLOY_SA" roles/iam.serviceAccountUser \
-    iam service-accounts get-iam-policy "$VM_SA"; then
-    run_iam "${G[@]}" iam service-accounts remove-iam-policy-binding "$VM_SA" \
-      --member "serviceAccount:$DEPLOY_SA" --role roles/iam.serviceAccountUser
   fi
 
   # Tell the VM which OS Login user may run the deploy agent (vm-startup.sh).
