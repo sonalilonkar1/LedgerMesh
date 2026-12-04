@@ -55,3 +55,23 @@ must use authenticated TLS and protected etcd endpoints.
 The leadership gauges register in LM-034's shared Prometheus registry and are
 served alongside application metrics by the Coordinator's existing `/metrics`
 route.
+
+## LM-040 minority-partition test
+
+Run the end-to-end partition test with the optional follower and all services
+running:
+
+```bash
+make etcd-minority-smoke
+```
+
+The script disconnects the active Coordinator container from the Compose
+backend network while leaving all three etcd members connected. After the lease
+TTL expires, the isolated Coordinator must report `leader=0`, reject new
+redemptions with HTTP 503, and the connected follower must report `leader=1`
+and accept new work. It also sends a term-zero participant request and expects
+a fencing rejection after the new term is observed. The disconnected container
+is reconnected by the script's cleanup trap.
+
+This test is separate from `make check` because it mutates the local Compose
+network and waits for lease expiry.
