@@ -332,13 +332,13 @@ up() {
       --service-account "$VM_SA" --scopes cloud-platform \
       --disk "name=$DATA_DISK,device-name=$DATA_DISK,mode=rw,auto-delete=no" \
       --metadata "$metadata" \
-      --metadata-from-file "startup-script=$SCRIPT_DIR/vm-startup.sh" \
+      --metadata-from-file "startup-script=$SCRIPT_DIR/vm-startup.sh,ledgermesh-deploy-agent=$SCRIPT_DIR/deploy-agent.sh" \
       --labels app=ledgermesh,env=staging
   else
     # Keep the startup script and settings current on re-runs; it runs at next boot.
     run "${G[@]}" compute instances add-metadata "$VM" --zone "$ZONE" \
       --metadata "$metadata" \
-      --metadata-from-file "startup-script=$SCRIPT_DIR/vm-startup.sh"
+      --metadata-from-file "startup-script=$SCRIPT_DIR/vm-startup.sh,ledgermesh-deploy-agent=$SCRIPT_DIR/deploy-agent.sh"
   fi
 
   log "9/10 admin access for named members (IAP SSH to port 22, OS Login admin)"

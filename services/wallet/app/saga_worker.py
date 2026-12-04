@@ -1,10 +1,14 @@
 """Run the Wallet Saga command consumer and its outbox publisher (LM-020).
 
 From the repository root, with the local stack running and topics created
-(``uv run ledgermesh-topics``):
+(``uv run ledgermesh-topics``), run ``make run-wallet-saga``, or:
 
+    LEDGERMESH_ENV=local \\
     WALLET_DATABASE_URL=postgresql+psycopg://wallet:ledgermesh_dev@localhost:54322/wallet \\
       uv run python -m services.wallet.app.saga_worker
+
+``LEDGERMESH_ENV=local`` is required: outside local/test the development
+password is refused (LM-042, docs/security.md).
 
 Restart safety: ``InboxConsumer`` commits a Kafka offset only after the command's
 database transaction (inbox row, Wallet change and reply) has committed. A crash
@@ -30,10 +34,12 @@ from ledgermesh_messaging import (
     InboxConsumer,
     OutboxPublisher,
     RetryPolicy,
+    configure_tracing,
     create_consumer,
     create_producer,
     create_retry_consumer,
     start_metrics_server,
+    trace_engine,
 )
 from ledgermesh_messaging.logs import configure_logging
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
@@ -56,7 +62,7 @@ def bootstrap_servers() -> str:
 
 async def run(stop: asyncio.Event) -> None:
     policy = RetryPolicy.from_env()  # fails fast on an invalid LM_RETRY_* value
-    engine = create_async_engine(database_url(), pool_pre_ping=True)
+    engine = trace_engine(create_async_engine(database_url(), pool_pre_ping=True))
     sessions = async_sessionmaker(engine, expire_on_commit=False)
     producer = create_producer(bootstrap_servers())
     consumer = create_consumer(bootstrap_servers(), CONSUMER_GROUP, WALLET_COMMANDS.name)
@@ -109,6 +115,7 @@ async def _serve(
 
 def main() -> None:
     configure_logging("wallet")
+    configure_tracing("wallet")
 
     async def serve() -> None:
         stop = asyncio.Event()

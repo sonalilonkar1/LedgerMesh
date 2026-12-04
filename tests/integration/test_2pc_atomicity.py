@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 import time
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
+from threading import Barrier
 from uuid import UUID, uuid4
 
 import pytest
@@ -40,14 +42,15 @@ class WalletAdapter:
             record.correlation_id,
             record.user_id,
             record.total_points,
+            record.fencing_token,
         )
         return ParticipantVote(result.state)
 
-    def commit(self, transaction_id: UUID) -> None:
-        self.repository.commit(transaction_id)
+    def commit(self, transaction_id: UUID, fencing_token: int = 0) -> None:
+        self.repository.commit(transaction_id, fencing_token)
 
-    def abort(self, transaction_id: UUID) -> None:
-        self.repository.abort(transaction_id)
+    def abort(self, transaction_id: UUID, fencing_token: int = 0) -> None:
+        self.repository.abort(transaction_id, fencing_token)
 
 
 class CatalogAdapter:
@@ -74,14 +77,15 @@ class CatalogAdapter:
             record.quantity,
             record.reward_version,
             record.point_cost,
+            record.fencing_token,
         )
         return ParticipantVote(result.state)
 
-    def commit(self, transaction_id: UUID) -> None:
-        self.repository.commit(transaction_id)
+    def commit(self, transaction_id: UUID, fencing_token: int = 0) -> None:
+        self.repository.commit(transaction_id, fencing_token)
 
-    def abort(self, transaction_id: UUID) -> None:
-        self.repository.abort(transaction_id)
+    def abort(self, transaction_id: UUID, fencing_token: int = 0) -> None:
+        self.repository.abort(transaction_id, fencing_token)
 
 
 @dataclass
@@ -244,6 +248,27 @@ def test_participant_rejection_aborts_every_prepared_change(
             is None
         )
     assert_zero_violations(harness, lm017_report, f"rejection:{user_id}:{reward_id}")
+
+
+def test_eight_concurrent_2pc_redemptions_for_one_user_finish_without_deadlock(
+    harness: Harness, lm017_report
+):
+    """Regression for fencing locks cycling with same-user prepared transactions."""
+    created = [harness.create() for _ in range(8)]
+    start_together = Barrier(len(created))
+
+    def execute(transaction_id: UUID):
+        start_together.wait(timeout=10)
+        return harness.workflow.execute(transaction_id)
+
+    with ThreadPoolExecutor(max_workers=len(created)) as pool:
+        futures = [pool.submit(execute, item.transaction_id) for item in created]
+        results = [future.result(timeout=30) for future in futures]
+
+    terminal = {"COMMITTED", "ABORTED"}
+    assert len(results) == 8
+    assert all(result.status in terminal for result in results)
+    assert_zero_violations(harness, lm017_report, "eight_concurrent_same_user_2pc_redemptions")
 
 
 def test_coordinator_crash_measures_prepared_lock_blocking_and_recovers(

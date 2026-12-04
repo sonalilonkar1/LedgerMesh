@@ -60,6 +60,10 @@ elif "disks describe" in joined and "value(resourcePolicies)" in joined:
     print("https://www.googleapis.com/compute/v1/projects/p/regions/us-west1/resourcePolicies/ledgermesh-data-daily")
 elif "secrets versions list" in joined:
     print("1")
+elif "value(projectNumber)" in joined:
+    print("123456789012")
+elif "value(uniqueId)" in joined:
+    print("112233445566778899001")
 elif "billing budgets list" in joined:
     print("billingAccounts/000000-000000-000000/budgets/abc")
 """
@@ -175,8 +179,10 @@ def test_vm_shape_disk_and_access_settings(gcloud):
     assert "enable-oslogin=TRUE" in metadata
     assert "block-project-ssh-keys=TRUE" in metadata
     assert "ledgermesh-site-address=203-0-113-10.sslip.io" in metadata
-    (startup,) = flag(vm, "--metadata-from-file")
-    assert startup.endswith("infra/staging/vm-startup.sh")
+    (from_file,) = flag(vm, "--metadata-from-file")
+    files = dict(item.split("=", 1) for item in from_file.split(","))
+    assert files["startup-script"].endswith("infra/staging/vm-startup.sh")
+    assert files["ledgermesh-deploy-agent"].endswith("infra/staging/deploy-agent.sh")
     assert flag(vm, "--service-account") == [
         "ledgermesh-staging-vm@ledgermesh-staging.iam.gserviceaccount.com"
     ]
@@ -427,29 +433,105 @@ def test_wif_condition_restricts_to_this_repository_main_and_staging(gcloud):
     assert "attribute.environment=assertion.environment" in flag(provider, "--attribute-mapping")[0]
 
 
+DEPLOYER = "serviceAccount:ledgermesh-deployer@ledgermesh-staging.iam.gserviceaccount.com"
+# Roles that would let the deploy identity read a database password: directly,
+# as root on the VM (which can use the VM's service account), or by acting as
+# or minting tokens for the VM's service account.
+SECRET_PATHS = {
+    "roles/owner",
+    "roles/editor",
+    "roles/compute.admin",
+    "roles/compute.instanceAdmin.v1",
+    "roles/compute.osAdminLogin",
+    "roles/iam.serviceAccountUser",
+    "roles/iam.serviceAccountTokenCreator",
+    "roles/iam.workloadIdentityUser",
+    "roles/secretmanager.admin",
+    "roles/secretmanager.secretAccessor",
+}
+
+
+def deployer_grants(cmds: list[list[str]]) -> list[tuple[str, str]]:
+    """(resource kind, role) of every grant to the deploy service account."""
+
+    def kind(cmd: list[str]) -> str:
+        if "instances" in cmd:
+            return "instance"
+        return "service-account" if "service-accounts" in cmd else "project"
+
+    return sorted(
+        (kind(cmd), flag(cmd, "--role")[0])
+        for cmd in cmds
+        if "add-iam-policy-binding" in cmd and DEPLOYER in cmd
+    )
+
+
 def test_deployer_gets_least_privilege(gcloud):
     result, _ = gcloud("bootstrap-wif.sh", "--dry-run")
     cmds = commands(result.stdout)
-    deployer = "serviceAccount:ledgermesh-deployer@ledgermesh-staging.iam.gserviceaccount.com"
 
-    roles = sorted(
-        flag(cmd, "--role")[0]
-        for cmd in cmds
-        if "add-iam-policy-binding" in cmd and deployer in cmd
-    )
-    assert roles == [
-        "roles/compute.osAdminLogin",
-        "roles/compute.viewer",
-        "roles/iam.serviceAccountUser",
-        "roles/iap.tunnelResourceAccessor",
+    assert deployer_grants(cmds) == [
+        ("instance", "roles/compute.osLogin"),
+        ("project", "roles/compute.viewer"),
+        ("project", "roles/iap.tunnelResourceAccessor"),
     ]
-    assert "secretmanager" not in result.stdout
     (impersonation,) = find(cmds, "roles/iam.workloadIdentityUser")
     assert flag(impersonation, "--member")[0].endswith(
         "/workloadIdentityPools/github/attribute.repository/sonalilonkar1/LedgerMesh"
     )
     (tunnel,) = find(cmds, "roles/iap.tunnelResourceAccessor")
     assert flag(tunnel, "--condition")[0].startswith("expression=destination.port == 22,")
+
+
+def test_deploy_identity_cannot_reach_secrets_or_the_vm_service_account(gcloud):
+    """No grant to the deployer opens any path to a secret value or a VM SA token."""
+    for dry_run in (True, False):
+        result, calls = gcloud(
+            "bootstrap-wif.sh", *(["--dry-run"] if dry_run else []), present=True
+        )
+        assert result.returncode == 0, result.stderr
+        cmds = commands(result.stdout) if dry_run else calls
+        granted = {role for _, role in deployer_grants(cmds)}
+        assert not granted & SECRET_PATHS, granted & SECRET_PATHS
+        assert not [cmd for cmd in cmds if "secrets" in cmd and DEPLOYER in cmd]
+        # Nothing is granted on the VM's service account to the deployer.
+        assert not [
+            cmd
+            for cmd in cmds
+            if "service-accounts" in cmd
+            and "add-iam-policy-binding" in cmd
+            and "ledgermesh-staging-vm@ledgermesh-staging.iam.gserviceaccount.com" in cmd
+        ]
+
+
+def test_wif_removes_root_and_act_as_grants_from_earlier_runs(gcloud):
+    result, calls = gcloud(
+        "bootstrap-wif.sh",
+        present=True,
+        FAKE_POLICY=(
+            f"roles/compute.osAdminLogin\t{DEPLOYER}\t\nroles/iam.serviceAccountUser\t{DEPLOYER}\t"
+        ),
+    )
+
+    assert result.returncode == 0, result.stderr
+    removed = sorted(
+        ("instances" in call, flag(call, "--role")[0])
+        for call in calls
+        if "remove-iam-policy-binding" in call
+    )
+    assert removed == [
+        (False, "roles/iam.serviceAccountUser"),
+        (True, "roles/compute.osAdminLogin"),
+    ]
+
+
+def test_wif_names_the_deploy_os_login_user_for_the_vm(gcloud):
+    result, calls = gcloud("bootstrap-wif.sh", present=True)
+
+    assert result.returncode == 0, result.stderr
+    (metadata,) = [call for call in calls if "add-metadata" in call]
+    assert flag(metadata, "--metadata") == ["ledgermesh-deployer-user=sa_112233445566778899001"]
+    assert not [call for call in calls if "remove-iam-policy-binding" in call]
 
 
 def test_wif_prints_the_github_environment_variables(gcloud):
@@ -476,7 +558,7 @@ def test_wif_teardown_requires_confirmation(gcloud):
 
 
 def test_wif_teardown_skips_bindings_that_are_already_gone(gcloud):
-    deployer = "serviceAccount:ledgermesh-deployer@ledgermesh-staging.iam.gserviceaccount.com"
+    deployer = DEPLOYER
     result, calls = gcloud(
         "bootstrap-wif.sh",
         "teardown",

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import re
 from concurrent.futures import ThreadPoolExecutor
 from threading import Barrier
 from urllib.request import urlopen
@@ -130,11 +131,13 @@ def _scrape(endpoint: str) -> str:
 
 
 def _counter(metrics: str, name: str, **labels: str) -> int:
-    wanted = ",".join(f'{key}="{value}"' for key, value in labels.items())
-    prefix = f"{name}{{{wanted}}} "
+    """The sample with exactly these labels, in whatever order they are written."""
     for line in metrics.splitlines():
-        if line.startswith(prefix):
-            return int(float(line.removeprefix(prefix)))
+        if not line.startswith(name + "{"):
+            continue
+        written, _, sample = line[len(name) + 1 :].partition("} ")
+        if dict(re.findall(r'(\w+)="([^"]*)"', written)) == labels:
+            return int(float(sample))
     return 0
 
 
