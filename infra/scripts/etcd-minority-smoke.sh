@@ -8,6 +8,9 @@ PROJECT_NETWORK=""
 LEADER_CONTAINER=""
 FOLLOWER_CONTAINER=""
 ACTIVE_CONTAINER=""
+BARRIER_DIR="$ROOT_DIR/.artifacts/lm040-barrier"
+BARRIER_FILE="$BARRIER_DIR/lm040.hold"
+export LM040_BARRIER_DIR="$BARRIER_DIR"
 idempotency_header="Idempotency-Key"
 inflight_request_key="inflight-$(python3 -c 'import uuid; print(uuid.uuid4())')"
 isolated_request_key="isolated-$(python3 -c 'import uuid; print(uuid.uuid4())')"
@@ -15,12 +18,15 @@ authoritative_request_key="authoritative-$(python3 -c 'import uuid; print(uuid.u
 lease_ttl="${LEDGERMESH_LEASE_TTL_SECONDS:-10}"
 
 cleanup() {
+  rm -f "$BARRIER_FILE"
   if [[ -n "$PROJECT_NETWORK" && -n "$ACTIVE_CONTAINER" ]]; then
     docker network connect "$PROJECT_NETWORK" "$ACTIVE_CONTAINER" >/dev/null 2>&1 || true
   fi
 }
 trap cleanup EXIT
 
+mkdir -p "$BARRIER_DIR"
+touch "$BARRIER_FILE"
 "${COMPOSE[@]}" up -d --build --wait coordinator coordinator-follower
 LEADER_CONTAINER="$(${COMPOSE[@]} ps -q coordinator)"
 FOLLOWER_CONTAINER="$(${COMPOSE[@]} ps -q coordinator-follower)"
@@ -101,6 +107,19 @@ else
   stale_http_expected=000
 fi
 test "$(metric "$standby_port")" = "1.0"
+
+# The shared barrier kept the transaction non-terminal while the old leader
+# was isolated. Verify that state from the new leader before releasing it.
+held_status="$(curl --fail --silent \
+  "http://localhost:$standby_port/v1/redemptions/$inflight_transaction_id" \
+  | python3 -c 'import json,sys; print(json.load(sys.stdin)["status"])')"
+case "$held_status" in
+  COMPLETED|COMMITTED|ABORTED|COMPENSATED|FAILED|REJECTED)
+    echo "In-flight redemption completed during isolation" >&2
+    exit 1
+    ;;
+esac
+rm -f "$BARRIER_FILE"
 
 # The redemption created before isolation must be completed or reconciled by
 # the new leader, with exactly one terminal transition.

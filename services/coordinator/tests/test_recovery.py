@@ -77,3 +77,24 @@ def test_operator_view_explains_the_safe_recovery_action():
         "RETRANSMIT_COMMIT",
         "RETRANSMIT_ABORT",
     ]
+
+
+def test_recovery_barrier_holds_work_until_released(tmp_path, monkeypatch):
+    barrier = tmp_path / "lm040.hold"
+    barrier.touch()
+    monkeypatch.setenv("LEDGERMESH_TEST_BARRIER_FILE", str(barrier))
+    candidate = record("COMMIT_DECIDED")
+    repository = Repository([candidate])
+    workflow = Workflow(repository)
+    recovery = TwoPhaseCommitRecovery(repository, workflow)
+
+    held = recovery.run_once()
+
+    assert held.scanned == 0
+    assert workflow.calls == []
+
+    barrier.unlink()
+    released = recovery.run_once()
+
+    assert released.recovered == 1
+    assert workflow.calls == [candidate.transaction_id]
