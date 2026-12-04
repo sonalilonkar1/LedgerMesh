@@ -199,6 +199,10 @@ def test_deploy_passes_on_the_deploy_exit_status(agent):
         ["logs", "/tmp/out.tgz"],
         ["logs", "--owner", "0:0"],
         ["exec", "bash"],
+        ["fixtures"],
+        ["fixtures", "short"],
+        ["fixtures", "Run-12345"],
+        ["fixtures", "gh12a1", "gh12a2"],
         [],
     ],
     ids=lambda args: " ".join(args)[:40] or "no-args",
@@ -220,6 +224,7 @@ def test_agent_rejects_anything_outside_its_fixed_commands(agent, args):
         ["resolve", "last-known-good"],
         ["status"],
         ["status", "--expect", ON_MAIN],
+        ["fixtures", "gh12a1"],
     ],
     ids=lambda args: " ".join(args)[:40],
 )

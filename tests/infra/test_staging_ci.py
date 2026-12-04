@@ -572,9 +572,8 @@ def test_deployment_rejects_bad_input(deployment, args):
 def test_remote_fixtures_run_on_the_vm(remote):
     result, calls, sudo = remote("fixtures", "gh123456a1")
     assert result.returncode == 0, result.stderr
-    assert [call[:2] for call in calls] == [["compute", "scp"], ["compute", "ssh"]]
-    assert sudo[0]["args"] == ["fixtures", "gh123456a1"]
-    assert list(remote.home.iterdir()) == []
+    assert [call[:2] for call in calls] == [["compute", "ssh"]]
+    assert sudo == [["fixtures", "gh123456a1"]]
 
 
 @pytest.mark.parametrize(
