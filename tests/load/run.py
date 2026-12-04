@@ -53,6 +53,7 @@ from sqlalchemy import create_engine, text
 
 from infra.scripts.db import SAFE_ENVIRONMENTS, SERVICES, database_url
 from tests.integration.invariants import check_project_invariants
+from tests.load.events import EVENT_KINDS, EVENT_TOPICS
 from tests.load.faults import (
     TARGETS,
     FaultError,
@@ -511,7 +512,10 @@ def main() -> None:
         action="append",
         default=[],
         metavar="KIND:TARGET@START+LENGTH",
-        help=f"kind is kill, pause or stop; target is one of {', '.join(TARGETS)}",
+        help=(
+            f"kind is kill, pause or stop with a target of {', '.join(TARGETS)}; or duplicate or "
+            f"reorder (Saga only) with a topic of {', '.join(EVENT_TOPICS)}"
+        ),
     )
     parser.add_argument("--out", type=Path, default=REPO_ROOT / "artifacts" / "load")
     parser.add_argument("--no-reset", action="store_true", help="skip the database reset")
@@ -519,6 +523,8 @@ def main() -> None:
     apply_scenario(args)
 
     faults = parse_faults(args.fault)
+    if any(fault.kind in EVENT_KINDS for fault in faults) and args.mode != "saga":
+        sys.exit("Invalid --fault: duplicate and reorder act on Saga messages; use --mode saga")
     settle_timeout = parse_seconds(args.settle_timeout)
     require_stack(args.mode)
     if not args.no_reset:
