@@ -261,3 +261,53 @@ def test_think_time_parses_a_range_or_a_fixed_wait(text, expected):
 def test_think_time_rejects_bad_ranges(text):
     with pytest.raises(ValueError):
         think_time_range(text)
+
+
+# --- every supported fault category, end to end through the harness ---------------
+# Docker is replaced at the `compose` call, so the real kind -> command mapping,
+# the runner's bookkeeping and the run's validity check are all exercised.
+
+COMPOSE_COMMANDS = {
+    "kill": (["kill", "{t}"], ["up", "-d", "--no-deps", "--no-build", "{t}"]),
+    "pause": (["pause", "{t}"], ["unpause", "{t}"]),
+    "stop": (["stop", "{t}"], ["up", "-d", "--no-deps", "--no-build", "{t}"]),
+}
+
+
+@pytest.mark.parametrize("target", ["wallet", "kafka"])
+@pytest.mark.parametrize("kind", ["kill", "pause", "stop"])
+def test_each_supported_fault_is_triggered_cleaned_up_recorded_and_checked(
+    kind, target, tmp_path, monkeypatch, settled
+):
+    issued: list[list[str]] = []
+    monkeypatch.setattr(
+        fault_module,
+        "compose",
+        lambda command, name: issued.append([*command, name]),
+    )
+    monkeypatch.setattr(fault_module, "seconds_until_healthy", lambda name: 0.2)
+    checked: list[bool] = []
+    monkeypatch.setattr(run_module, "invariant_violations", lambda: checked.append(True) or [])
+
+    runner = FaultRunner(
+        [FaultSpec.parse(f"{kind}:{target}@0s+0s")],
+        tmp_path / "faults.jsonl",
+        time.time(),
+        run_id="20261204T000000-test",
+    )
+    runner.start()
+    for thread in runner._threads:
+        thread.join(timeout=5)
+    runner.finish()
+    _results, problems = run_module.settle_and_check(tmp_path, 5)
+
+    trigger, cleanup = (
+        [part.format(t=target) for part in command] for command in COMPOSE_COMMANDS[kind]
+    )
+    assert issued == [trigger, cleanup]  # triggered, then undone
+    lines = [json.loads(line) for line in (tmp_path / "faults.jsonl").read_text().splitlines()]
+    assert [line["event"] for line in lines] == ["inject", "cleanup"]
+    assert {line["fault_id"] for line in lines} == {f"20261204T000000-test-0-{kind}-{target}"}
+    assert lines[-1]["recovered"] is True
+    assert checked == [True]  # the invariant checker ran after the fault
+    assert runner.problems == [] and problems == []
