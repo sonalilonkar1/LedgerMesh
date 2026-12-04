@@ -460,8 +460,11 @@ The deploy service account `ledgermesh-deployer` is not root on the VM and canno
 | `roles/iap.tunnelResourceAccessor`, condition `destination.port == 22` | project | IAP SSH only |
 | `roles/compute.viewer` | project | `gcloud compute ssh` reads the instance |
 | `roles/compute.osLogin` | the VM only | log in as a normal user, **no sudo** |
+| `roles/iam.serviceAccountUser` | the VM service account only | OS Login refuses every login to a VM that runs as a service account without `actAs` on it (sshd logs "does not have login permission"); see below |
 
-It has no Secret Manager role, no `compute.osAdminLogin`, and no role on the VM's service account (`serviceAccountUser` or `serviceAccountTokenCreator`), so it cannot read a secret or mint a token for the VM service account. Re-running `bootstrap-wif.sh` removes the `osAdminLogin` and `serviceAccountUser` grants that earlier versions made.
+It has no Secret Manager role, no `compute.osAdminLogin` and no `serviceAccountTokenCreator`, so it cannot read a secret or mint a token for the VM service account. Re-running `bootstrap-wif.sh` removes the `osAdminLogin` grant that earlier versions made.
+
+`serviceAccountUser` (`actAs`) is the one grant on the VM service account, and it is strictly required: without it OS Login does not let the deployer onto the VM at all (verified on staging). `actAs` alone gives no access. It only matters together with a permission that attaches a service account to something the deployer controls (create or change a VM or template, set instance or project metadata, deploy Cloud Run, Cloud Functions or Cloud Build), and the deployer has none of those. It also does not include `getAccessToken`, `signBlob`, `signJwt` or key creation. `check-deploy-access.sh` asks Google (`testIamPermissions`) for all of these and fails if any is granted.
 
 On the VM, `vm-startup.sh`:
 
@@ -483,7 +486,7 @@ The agent accepts only `deploy`, `promote`, `rollback`, `resolve`, `status`, `lo
 
 So someone who steals the deploy credentials, or changes a `staging` workflow on `main`, can redeploy, promote or roll back commits that are already on `main`, and read redacted logs. They cannot run other commands as root, read `/etc/ledgermesh/staging.env`, read a secret or get the VM service account's token.
 
-**Check it.** `check-deploy-access.sh` tries each of those paths as the deploy identity and fails if any one works: reading each secret, minting a VM service account token, plain `sudo`, any other sudo command, and the metadata-server token on the VM. It also checks that the agent itself runs. An admin can run it by impersonating the deploy SA (needs `roles/iam.serviceAccountTokenCreator` on it for the duration):
+**Check it.** `check-deploy-access.sh` tries each of those paths as the deploy identity and fails if any one works: reading each secret, minting a VM service account token, any permission that reads a secret or uses the VM service account (`testIamPermissions` on the project, the VM and the VM service account), plain `sudo`, any other sudo command, and the metadata-server token on the VM. It also checks that the agent itself runs. An admin can run it by impersonating the deploy SA (needs `roles/iam.serviceAccountTokenCreator` on it for the duration):
 
 ```bash
 bash infra/staging/check-deploy-access.sh \
