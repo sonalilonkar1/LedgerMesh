@@ -2,9 +2,9 @@
 
 - ci/gate.sh decides whether a run may deploy, against a real temporary git
   repository, a fake ``gh`` (the triggering run's jobs) and a fake digest lookup.
-- ci/remote.sh uploads the bundle and runs deploy.sh on the VM; a fake
+- ci/remote.sh runs the deploy agent on the VM over IAP SSH; a fake
   ``gcloud`` plays the VM by running the remote command locally, and a fake
-  ``sudo`` stands in for deploy.sh.
+  ``sudo`` stands in for the deploy agent.
 - ci/github-deployment.sh sends the right deployment API requests.
 """
 
@@ -245,69 +245,38 @@ def test_gate_dispatch_requires_a_commit_on_main_with_the_deploy_tooling(gate):
 
 # ---- remote.sh -------------------------------------------------------------------------
 
-# Fake gcloud: `compute scp` copies between here and FAKE_HOME (the VM user's
-# home); `compute ssh --command` runs the command with bash in FAKE_HOME.
+# Fake gcloud: `compute ssh --command` runs the command with bash in FAKE_HOME
+# (the VM user's home). Anything else is an error: nothing is uploaded.
 FAKE_GCLOUD = f"""#!{sys.executable}
-import json, os, shutil, subprocess, sys
+import json, os, subprocess, sys
 
 args = sys.argv[1:]
 with open(os.environ["FAKE_LOG"], "a") as log:
     log.write(json.dumps(args) + "\\n")
-home = os.environ["FAKE_HOME"]
-vm = os.environ["FAKE_VM"]
-if args[:2] == ["compute", "scp"]:
-    paths = [a for a in args[2:] if not a.startswith("--") and a not in
-             (args[args.index(f) + 1] for f in ("--project", "--zone", "--ssh-key-expire-after"))]
-    src, dest = paths[-2], paths[-1]
-    if dest.startswith(vm + ":"):
-        shutil.copy(src, os.path.join(home, dest.split(":", 1)[1]))
-    else:
-        shutil.copy(os.path.join(home, src.split(":", 1)[1]), dest)
-    sys.exit(0)
 if args[:2] == ["compute", "ssh"]:
     command = args[args.index("--command") + 1]
-    sys.exit(subprocess.run(["bash", "-c", command], cwd=home,
-                            env={{**os.environ, "HOME": home}}).returncode)
+    sys.exit(subprocess.run(["bash", "-c", command], cwd=os.environ["FAKE_HOME"],
+                            env={{**os.environ, "HOME": os.environ["FAKE_HOME"]}}).returncode)
 sys.exit(97)
 """
 
-# Fake sudo on the "VM": records deploy.sh's arguments, checks the bundle was
-# unpacked next to it, and writes a log bundle for `logs`.
+# Fake sudo on the "VM": only `sudo -n <agent> …` is expected. Records the
+# agent's arguments; `logs` writes a small gzip archive to stdout.
 FAKE_SUDO = f"""#!{sys.executable}
-import json, os, sys, tarfile
+import io, json, os, sys, tarfile
 args = sys.argv[1:]
-assert args[0] == "bash" and args[1].endswith("/deploy.sh"), args
-bundle = os.path.dirname(args[1])
+assert args[:2] == ["-n", "/usr/local/sbin/ledgermesh-deploy"], args
 with open(os.environ["FAKE_SUDO_LOG"], "a") as log:
-    log.write(json.dumps({{
-        "args": args[2:],
-        "files": sorted(os.listdir(bundle)),
-        "revision": open(os.path.join(bundle, ".bundle-revision")).read().strip(),
-    }}) + "\\n")
-if args[2] == "logs":
-    with tarfile.open(args[3], "w:gz") as out:
-        out.add(args[1], arcname="deploy.sh")
+    log.write(json.dumps(args[2:]) + "\\n")
+if args[2] == "logs" and not os.environ.get("FAKE_REMOTE_EXIT"):
+    buffer = io.BytesIO()
+    with tarfile.open(fileobj=buffer, mode="w:gz") as out:
+        data = b"redacted"
+        info = tarfile.TarInfo("container-logs.txt")
+        info.size = len(data)
+        out.addfile(info, io.BytesIO(data))
+    sys.stdout.buffer.write(buffer.getvalue())
 sys.exit(int(os.environ.get("FAKE_REMOTE_EXIT", "0")))
-"""
-
-
-# GNU sha256sum as on the Debian VM and the Ubuntu runner (macOS's lacks --quiet).
-FAKE_SHA256SUM = f"""#!{sys.executable}
-import hashlib, sys
-
-def digest(path):
-    return hashlib.sha256(open(path, "rb").read()).hexdigest()
-
-args = sys.argv[1:]
-if args[:2] == ["--check", "--quiet"]:
-    for line in sys.stdin.read().splitlines():
-        expected, path = line.split("  ", 1)
-        if digest(path) != expected:
-            print(path + ": FAILED", file=sys.stderr)
-            sys.exit(1)
-    sys.exit(0)
-for path in args:
-    print(digest(path) + "  " + path)
 """
 
 
@@ -317,13 +286,15 @@ def remote(tmp_path):
     bin_dir.mkdir()
     install(bin_dir / "gcloud", FAKE_GCLOUD)
     install(bin_dir / "sudo", FAKE_SUDO)
-    install(bin_dir / "sha256sum", FAKE_SHA256SUM)
     home = tmp_path / "home"
     home.mkdir()
     log = tmp_path / "gcloud.log"
     sudo_log = tmp_path / "sudo.log"
 
     def run(*args: str, **env: str):
+        for path in (log, sudo_log):
+            if path.exists():
+                path.unlink()
         result = subprocess.run(
             [
                 "bash",
@@ -338,7 +309,6 @@ def remote(tmp_path):
                 **os.environ,
                 "PATH": f"{bin_dir}{os.pathsep}{os.environ['PATH']}",
                 "FAKE_HOME": str(home),
-                "FAKE_VM": "ledgermesh-staging",
                 "FAKE_LOG": str(log),
                 "FAKE_SUDO_LOG": str(sudo_log),
                 **env,
@@ -365,7 +335,8 @@ HEAD = subprocess.run(
 ).stdout.strip()
 
 
-def test_remote_deploy_uploads_that_commits_bundle_over_iap(remote):
+def test_remote_deploy_runs_only_the_agent_over_iap(remote):
+    digests = ",".join(f"{i}={digest(i)}" for i in IMAGES)
     result, calls, sudo = remote(
         "deploy",
         HEAD,
@@ -374,60 +345,76 @@ def test_remote_deploy_uploads_that_commits_bundle_over_iap(remote):
         "--run-url",
         "https://github.com/sonalilonkar1/LedgerMesh/actions/runs/1",
         "--digests",
-        ",".join(f"{i}={digest(i)}" for i in IMAGES),
+        digests,
         "--no-promote",
     )
 
     assert result.returncode == 0, result.stderr
-    assert [call[:2] for call in calls] == [["compute", "scp"], ["compute", "ssh"]]
-    for call in calls:
-        assert "--tunnel-through-iap" in call
-        assert call[call.index("--project") + 1] == "ledgermesh-staging"
-        assert call[call.index("--zone") + 1] == "us-west1-b"
-        assert call[call.index("--ssh-key-expire-after") + 1] == "1h"
-    (ran,) = sudo
-    assert ran["args"][:2] == ["deploy", HEAD]
-    assert ran["args"][-1] == "--no-promote"
-    # The bundle is infra/staging as committed, unpacked on the "VM".
-    assert {"deploy.sh", "stack.sh", "compose.yaml", "Caddyfile"} <= set(ran["files"])
-    assert ".env.local" not in ran["files"]
-    assert ran["revision"] == HEAD
-    # Nothing is left in the VM user's home.
+    # One SSH session and no upload: the agent fetches the commit itself.
+    assert [call[:2] for call in calls] == [["compute", "ssh"]]
+    (call,) = calls
+    assert "--tunnel-through-iap" in call
+    assert call[call.index("--project") + 1] == "ledgermesh-staging"
+    assert call[call.index("--zone") + 1] == "us-west1-b"
+    assert call[call.index("--ssh-key-expire-after") + 1] == "1h"
+    assert call[call.index("--command") + 1].startswith(
+        "sudo -n /usr/local/sbin/ledgermesh-deploy "
+    )
+    assert sudo == [
+        [
+            "deploy",
+            HEAD,
+            "--actor",
+            "Deven-0012",
+            "--run-url",
+            "https://github.com/sonalilonkar1/LedgerMesh/actions/runs/1",
+            "--digests",
+            digests,
+            "--no-promote",
+        ]
+    ]
     assert list(remote.home.iterdir()) == []
 
 
 @pytest.mark.parametrize("code", ["10", "20", "21", "22"])
-def test_remote_returns_deploy_sh_exit_status(remote, code):
+def test_remote_returns_the_agent_exit_status(remote, code):
     result, _, _ = remote("deploy", HEAD, FAKE_REMOTE_EXIT=code)
     assert result.returncode == int(code)
 
 
-def test_remote_refuses_a_tampered_bundle(remote, tmp_path):
-    # A gcloud whose upload is corrupted: the checksum on the VM must fail.
-    corrupt = tmp_path / "bin" / "gcloud"
-    corrupt.write_text(
-        FAKE_GCLOUD.replace(
-            '        shutil.copy(src, os.path.join(home, dest.split(":", 1)[1]))',
-            "        open(os.path.join(home, dest.split(\":\", 1)[1]), 'wb').write(b'tampered')",
-        )
-    )
-    result, _, sudo = remote("status")
-    assert result.returncode != 0
-    assert sudo == []
+@pytest.mark.parametrize(
+    "args",
+    [
+        ["promote", HEAD],
+        ["rollback", "last-known-good", "--after-failed", HEAD],
+        ["resolve", "previous"],
+        ["status", "--expect", HEAD],
+        ["status"],
+    ],
+)
+def test_remote_passes_other_commands_to_the_agent(remote, args):
+    result, _, sudo = remote(*args)
+    assert result.returncode == 0, result.stderr
+    assert sudo == [args]
 
 
-def test_remote_logs_copies_the_bundle_back(remote, tmp_path):
+def test_remote_logs_saves_the_agent_output(remote, tmp_path):
     out = tmp_path / "logs.tgz"
-    result, calls, sudo = remote("logs", str(out), "--sha", HEAD)
+    result, _, sudo = remote("logs", str(out), "--sha", HEAD)
 
     assert result.returncode == 0, result.stderr
-    assert sudo[0]["args"][0] == "logs"
-    assert sudo[0]["args"][2] == "--owner"
-    assert sudo[0]["args"][4:] == ["--sha", HEAD]
+    assert sudo == [["logs", "--sha", HEAD]]
     with tarfile.open(out) as bundle:
-        assert bundle.getnames() == ["deploy.sh"]
-    assert list(remote.home.iterdir()) == []
-    assert [call[:2] for call in calls][-1] == ["compute", "ssh"]
+        assert bundle.getnames() == ["container-logs.txt"]
+
+
+def test_remote_logs_writes_nothing_when_the_agent_fails(remote, tmp_path):
+    out = tmp_path / "logs.tgz"
+    result, _, _ = remote("logs", str(out), FAKE_REMOTE_EXIT="1")
+
+    assert result.returncode == 2
+    assert not out.exists()
+    assert not (tmp_path / "logs.tgz.partial").exists()
 
 
 @pytest.mark.parametrize(

@@ -3,8 +3,9 @@
 #
 #   deploy.sh [options] <command> [args]
 #
-# Runs on the staging VM as root (the deploy workflow calls it through
-# infra/staging/ci/remote.sh over IAP SSH). It wraps stack.sh (LM-048), which
+# Runs on the staging VM as root. The deploy workflow reaches it through
+# infra/staging/ci/remote.sh and the deploy agent (deploy-agent.sh), which
+# downloads infra/staging at <sha> from GitHub for `deploy`. It wraps stack.sh (LM-048), which
 # does the actual bring-up, and keeps a release record for every commit.
 #
 # Commands
@@ -746,15 +747,15 @@ cmd_deploy() {
   local sha="${1:-}" rel previous current attempt started tmp_images tmp_fields phase url
   [[ "$sha" =~ $SHA_RE ]] || die "deploy needs a full 40-character lowercase commit SHA"
   # This directory becomes the release's bundle, so it must be infra/staging
-  # at <sha>: remote.sh marks its upload with .bundle-revision, and an older
+  # at <sha>: the deploy agent marks its download with .bundle-revision, and an older
   # release's installed bundle (/opt/ledgermesh/staging) must not be reused.
   if [[ -f "$SCRIPT_DIR/.bundle-revision" && "$(cat "$SCRIPT_DIR/.bundle-revision")" != "$sha" ]]; then
-    die "this bundle is infra/staging at $(cat "$SCRIPT_DIR/.bundle-revision"), not $sha; use ci/remote.sh deploy $sha"
+    die "this bundle is infra/staging at $(cat "$SCRIPT_DIR/.bundle-revision"), not $sha; use ci/remote.sh deploy $sha (the agent downloads infra/staging at $sha)"
   fi
   case "$SCRIPT_DIR/" in
     "$(cd -P "$DATA_DIR" 2>/dev/null && pwd)/releases/$sha/bundle/") ;;
     "$(cd -P "$DATA_DIR" 2>/dev/null && pwd)/releases/"*)
-      die "this is another release's bundle; deploy $sha with ci/remote.sh deploy $sha (it uploads infra/staging at $sha)" ;;
+      die "this is another release's bundle; deploy $sha with ci/remote.sh deploy $sha (the agent downloads infra/staging at $sha)" ;;
   esac
   acquire_lock
   start_log "$sha"

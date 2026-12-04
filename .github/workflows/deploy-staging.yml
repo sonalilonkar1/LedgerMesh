@@ -147,6 +147,9 @@ jobs:
           workload_identity_provider: ${{ vars.GCP_WORKLOAD_IDENTITY_PROVIDER }}
           service_account: ${{ vars.GCP_DEPLOY_SERVICE_ACCOUNT }}
 
+      - name: Check the deploy identity cannot read secrets or get root
+        run: bash infra/staging/check-deploy-access.sh
+
       - name: Deploy on the VM
         env:
           ACTOR: ${{ github.actor }}

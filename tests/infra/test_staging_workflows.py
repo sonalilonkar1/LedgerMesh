@@ -245,3 +245,9 @@ def test_hosted_smoke_runs_the_tests_of_the_deployed_commit():
 def test_core_ci_runs_for_the_hosted_smoke_workflow():
     paths = yaml.safe_load((WORKFLOWS / "ci.yml").read_text())[True]["pull_request"]["paths"]
     assert ".github/workflows/hosted-smoke.yml" in paths
+def test_deploy_proves_the_deploy_identity_cannot_read_secrets_before_deploying():
+    jobs = yaml.safe_load(DEPLOY.read_text())["jobs"]
+    runs = [step.get("run", "") for step in jobs["deploy"]["steps"]]
+    check = next(i for i, run in enumerate(runs) if "check-deploy-access.sh" in run)
+    deploy = next(i for i, run in enumerate(runs) if "remote.sh deploy" in run)
+    assert check < deploy
