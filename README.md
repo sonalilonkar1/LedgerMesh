@@ -13,6 +13,7 @@ A redemption spans independently owned Wallet, Rewards Catalog, Coordinator, and
 - [Local Development Guide](docs/development.md) — setup, service commands, and testing instructions
 - [ADR-002: Hosted Staging Environment](docs/architecture/ADR-002-hosted-staging.md) — provider, architecture, cost estimate, and alternatives for staging
 - [Hosted Staging Runbook](docs/deployment/staging.md) — provisioning, operations, recovery, and teardown of the staging environment. Staging URL: https://34-83-5-88.sslip.io
+- [Security and Operational Safeguards](docs/security.md) — `LEDGERMESH_ENV`, internal-route protection, safe errors, and the dependency, secret, and container scan results
 - [Contributing Guide](CONTRIBUTING.md) — branch naming, commits, reviews, and pull-request expectations
 
 ## Architecture Overview
@@ -23,6 +24,7 @@ LedgerMesh uses strict service ownership:
 - **Wallet Service** owns customer point balances, deductions, refunds, and Wallet idempotency records.
 - **Rewards Catalog Service** owns reward inventory, reservations, releases, and Catalog idempotency records.
 - **Audit Ledger Service** stores an append-only transaction history.
+- **Identity Service** owns users, single-use sign-in link hashes, server-side sessions and the auth audit trail (LM-052); it is outside the redemption path.
 - **Messaging Library** provides the shared Kafka envelope, publishing, inbox, and outbox infrastructure.
 
 No service directly reads or modifies another service's database.
@@ -58,6 +60,7 @@ LedgerMesh/
 │   ├── audit_ledger/
 │   ├── catalog/
 │   ├── coordinator/
+│   ├── identity/
 │   └── wallet/
 ├── tests/
 ├── CONTRIBUTING.md
@@ -115,6 +118,7 @@ A dependency deprecation warning from FastAPI/Starlette's test client may be dis
 | Wallet | `make run-wallet` | 8001 | `http://localhost:8001/health` |
 | Rewards Catalog | `make run-catalog` | 8002 | `http://localhost:8002/health` |
 | Audit Ledger | `make run-ledger` | 8003 | `http://localhost:8003/health` |
+| Identity (sign-in) | `make run-identity` | 8005 | `http://localhost:8005/health` |
 
 For example:
 
@@ -141,7 +145,11 @@ includes its LM-008 listing, reservation, release, and fulfillment API. See
 includes its LM-009 immutable append and transaction timeline API. See
 [the Audit Ledger service guide](services/audit_ledger/README.md). The Coordinator
 includes its LM-010 idempotent creation, durable status, and transition API. See
-[the Coordinator service guide](services/coordinator/README.md). The remaining
+[the Coordinator service guide](services/coordinator/README.md). The Identity
+Service provides LM-052 sign-in by email with single-use links, server-side
+sessions and guest/user/operator roles, without any stored user secret; the
+guest demo needs no sign-in. See [authentication](docs/authentication.md) and
+[the Identity service guide](services/identity/README.md). The remaining
 workflow coordination and observability are added through their assigned issues.
 
 ## Core Development Commands
@@ -153,6 +161,7 @@ workflow coordination and observability are added through their assigned issues.
 | `make lint` | Check formatting and linting |
 | `make test` | Run core service unit tests |
 | `make check` | Run linting and unit tests |
+| `make security-scan` | Audit dependencies and scan Git history for secrets ([details](docs/security.md)) |
 
 Run an individual service's health tests with:
 
@@ -161,6 +170,7 @@ uv run pytest services/coordinator/tests -q
 uv run pytest services/wallet/tests -q
 uv run pytest services/catalog/tests -q
 uv run pytest services/audit_ledger/tests -q
+uv run pytest services/identity/tests -q
 ```
 
 ## Messaging Library
@@ -182,10 +192,13 @@ Always run the final `docker compose ... down -v` command after testing so the t
 
 ## Continuous Integration
 
-The repository currently uses two GitHub Actions workflows:
+The main GitHub Actions workflows:
 
 - **`ci.yml`** checks formatting, linting, and core service unit tests.
 - **`messaging.yml`** runs messaging-library unit and Kafka integration tests.
+- **`contracts.yml`** validates the API and event contracts and their v1 compatibility.
+- **`images.yml`** builds, checks, scans, and publishes the service images.
+- **`security.yml`** scans Git history for secrets and audits dependencies ([details](docs/security.md)).
 
 Before opening or updating a pull request, run the relevant local checks and include the results in the PR description.
 

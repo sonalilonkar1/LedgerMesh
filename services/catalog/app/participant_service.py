@@ -23,14 +23,15 @@ class CatalogParticipantService:
                 request.quantity,
                 request.expected_reward_version,
                 request.expected_point_cost,
+                request.fencing_token,
             )
         )
 
-    def commit(self, transaction_id: UUID) -> ParticipantResponse:
-        return self._response(self.repository.commit(transaction_id))
+    def commit(self, transaction_id: UUID, fencing_token: int = 0) -> ParticipantResponse:
+        return self._response(self.repository.commit(transaction_id, fencing_token))
 
-    def abort(self, transaction_id: UUID) -> ParticipantResponse:
-        return self._response(self.repository.abort(transaction_id))
+    def abort(self, transaction_id: UUID, fencing_token: int = 0) -> ParticipantResponse:
+        return self._response(self.repository.abort(transaction_id, fencing_token))
 
     def get(self, transaction_id: UUID) -> ParticipantResponse:
         return self._response(self.repository.get(transaction_id))
