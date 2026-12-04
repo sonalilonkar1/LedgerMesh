@@ -128,7 +128,9 @@ fetch_bundle() {
   WORK="$(mktemp -d "$WORK_ROOT/run.XXXXXX")"
   fetch -o "$WORK/source.tgz" "$CODELOAD/$REPOSITORY/tar.gz/$sha" \
     || die "could not download $sha from GitHub"
-  top="$(tar -tzf "$WORK/source.tgz" | head -1)"
+  # sed reads the whole listing: `head -1` would end the pipe early and
+  # tar's SIGPIPE would fail it under pipefail on a full-size archive.
+  top="$(tar -tzf "$WORK/source.tgz" | sed -n 1p)"
   top="${top%%/*}"
   [[ "$top" =~ ^[A-Za-z0-9._-]+-$sha$ ]] || die "unexpected archive layout for $sha: $top"
   mkdir "$WORK/src"

@@ -41,10 +41,11 @@ exit "${FAKE_DEPLOY_EXIT:-0}"
 """
 
 
-def source_archive(sha: str, *, with_deploy: bool = True) -> bytes:
+def source_archive(sha: str, *, with_deploy: bool = True, extra_files: int = 0) -> bytes:
     buffer = io.BytesIO()
     with tarfile.open(fileobj=buffer, mode="w:gz") as tar:
         files = {"README.md": "x", "infra/staging/compose.yaml": "services: {}\n"}
+        files.update({f"services/file{i:05}.py": "x = 1\n" for i in range(extra_files)})
         if with_deploy:
             files["infra/staging/deploy.sh"] = FAKE_DEPLOY
         for name, text in files.items():
@@ -128,6 +129,18 @@ def test_deploy_runs_deploy_sh_of_the_commit_downloaded_from_github(agent):
     assert revision == ON_MAIN
     # The downloaded source is removed afterwards.
     assert list((agent.tmp / "work").iterdir()) == []
+
+
+def test_deploy_handles_a_full_size_repository_archive(agent):
+    # A real archive lists thousands of entries; reading only its first line
+    # must not break the pipe (SIGPIPE under pipefail, exit 141).
+    (agent.tmp / "codeload" / REPO / "tar.gz" / ON_MAIN).write_bytes(
+        source_archive(ON_MAIN, extra_files=20_000)
+    )
+    result, calls = agent("deploy", ON_MAIN)
+
+    assert result.returncode == 0, result.stderr
+    assert len(calls) == 1
 
 
 def test_deploy_refuses_a_commit_that_is_not_on_main(agent):
