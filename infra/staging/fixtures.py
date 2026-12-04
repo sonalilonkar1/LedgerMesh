@@ -124,15 +124,17 @@ def require_environment() -> str:
     return environment
 
 
-def _table_and_url(service: str):
+def _table_and_url(service: str, url: str | None):
     # Imported here so the pure helpers above work without the service code.
+    # The service's own database_url() (with its safeguards, docs/security.md) is used
+    # unless a URL is passed in explicitly.
     if service == "wallet":
         from services.wallet.app.db.schema import wallets as table
         from services.wallet.app.repository import database_url
     else:
         from services.catalog.app.db.schema import rewards as table
         from services.catalog.app.repository import database_url
-    return table, database_url()
+    return table, url or database_url()
 
 
 def create(service: str, run_id: str, url: str | None = None) -> list[dict]:
@@ -147,8 +149,8 @@ def create(service: str, run_id: str, url: str | None = None) -> list[dict]:
 
     from sqlalchemy import create_engine, insert
 
-    table, default_url = _table_and_url(service)
-    engine = create_engine(url or default_url)
+    table, resolved_url = _table_and_url(service, url)
+    engine = create_engine(resolved_url)
     try:
         with engine.begin() as connection:
             connection.execute(insert(table), rows)

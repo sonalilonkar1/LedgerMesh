@@ -140,9 +140,10 @@ def test_inserts_only_this_runs_rows_and_never_reuses_a_run_id(
     assert len(rows(url, table)) == 1 + len(created)
 
 
-def test_cli_uses_the_services_own_database_url_and_reports_reuse(
-    staging_env, monkeypatch, tmp_path, capsys
-):
+def test_cli_uses_the_services_own_database_url_and_reports_reuse(monkeypatch, tmp_path, capsys):
+    # LEDGERMESH_ENV=test: in staging the service's database_url() also
+    # refuses a URL without a real password (docs/security.md); a SQLite file has none.
+    monkeypatch.setenv("LEDGERMESH_ENV", "test")
     url = sqlite_table(tmp_path, wallets)
     # services/wallet/app/repository.py database_url(): WALLET_DATABASE_URL first.
     monkeypatch.setenv("WALLET_DATABASE_URL", url)
