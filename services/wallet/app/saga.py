@@ -63,6 +63,7 @@ from services.wallet.app.errors import (
     OperationConflict,
     WalletNotFound,
 )
+from services.wallet.app.fencing import check_fencing_token
 from services.wallet.app.repository import PostgresWalletRepository
 
 logger = logging.getLogger(__name__)
@@ -71,6 +72,7 @@ DEDUCT_POINTS = "wallet.deduct_points"
 REFUND_POINTS = "wallet.refund_points"
 POINTS_DEDUCTED = "wallet.points_deducted"
 DEDUCTION_REJECTED = "wallet.deduction_rejected"
+REFUND_REJECTED = "wallet.refund_rejected"
 POINTS_REFUNDED = "wallet.points_refunded"
 DEDUCT_STEP = 1
 
@@ -161,6 +163,28 @@ class WalletSagaHandler:
         return [WALLET_RESULTS.message(reply)]
 
     def apply(self, connection: Connection, command: WalletCommand) -> EventEnvelope:
+        accepted, highest = check_fencing_token(
+            self.repository.engine,
+            command.envelope.fencing_token or 0,
+            command.envelope.transaction_id,
+            command.envelope.event_type,
+            "saga",
+        )
+        if not accepted:
+            logger.warning(
+                "rejecting stale Wallet Saga command",
+                extra={
+                    "transaction_id": str(command.envelope.transaction_id),
+                    "event_id": str(command.envelope.event_id),
+                    "fencing_token": command.envelope.fencing_token,
+                    "highest_fencing_token": highest,
+                },
+            )
+            return self._rejected(
+                command,
+                "stale_fencing_token",
+                f"fencing token is older than the accepted token {highest}",
+            )
         if command.envelope.event_type == DEDUCT_POINTS:
             return self._deduct(connection, command)
         return self._refund(connection, command)
@@ -326,7 +350,7 @@ class WalletSagaHandler:
     def _rejected(command: WalletCommand, reason: str, detail: str) -> EventEnvelope:
         return result_envelope(
             command,
-            DEDUCTION_REJECTED,
+            REFUND_REJECTED if command.envelope.event_type == REFUND_POINTS else DEDUCTION_REJECTED,
             {
                 "user_id": command.user_id,
                 "points": command.points,

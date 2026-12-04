@@ -2,7 +2,7 @@ from functools import lru_cache
 from typing import Annotated
 from uuid import UUID
 
-from fastapi import Depends, FastAPI, Query, Request
+from fastapi import Depends, FastAPI, Header, Query, Request
 from fastapi.responses import JSONResponse, Response
 from ledgermesh_messaging import (
     CorrelationMiddleware,
@@ -165,9 +165,11 @@ def prepare_transaction(
     tags=["2pc"],
 )
 def commit_transaction(
-    transaction_id: UUID, service: ParticipantServiceDependency
+    transaction_id: UUID,
+    service: ParticipantServiceDependency,
+    fencing_token: Annotated[int, Header(alias="X-Fencing-Token", ge=0)] = 0,
 ) -> ParticipantResponse:
-    return service.commit(transaction_id)
+    return service.commit(transaction_id, fencing_token)
 
 
 @app.post(
@@ -177,9 +179,11 @@ def commit_transaction(
     tags=["2pc"],
 )
 def abort_transaction(
-    transaction_id: UUID, service: ParticipantServiceDependency
+    transaction_id: UUID,
+    service: ParticipantServiceDependency,
+    fencing_token: Annotated[int, Header(alias="X-Fencing-Token", ge=0)] = 0,
 ) -> ParticipantResponse:
-    return service.abort(transaction_id)
+    return service.abort(transaction_id, fencing_token)
 
 
 @app.get(

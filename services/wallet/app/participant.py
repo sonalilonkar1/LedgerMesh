@@ -22,7 +22,12 @@ from services.wallet.app.db.schema import (
     participant_transactions,
     wallet_operations,
 )
-from services.wallet.app.errors import ParticipantConflict, ParticipantTransactionNotFound
+from services.wallet.app.errors import (
+    ParticipantConflict,
+    ParticipantTransactionNotFound,
+    StaleFencingToken,
+)
+from services.wallet.app.fencing import check_fencing_token
 from services.wallet.app.repository import MAX_VERSION_ATTEMPTS
 
 logger = logging.getLogger(__name__)
@@ -37,12 +42,17 @@ class ParticipantRecord:
 
 class WalletParticipantRepository(Protocol):
     def prepare(
-        self, transaction_id: UUID, correlation_id: UUID, user_id: str, points: int
+        self,
+        transaction_id: UUID,
+        correlation_id: UUID,
+        user_id: str,
+        points: int,
+        fencing_token: int = 0,
     ) -> ParticipantRecord: ...
 
-    def commit(self, transaction_id: UUID) -> ParticipantRecord: ...
+    def commit(self, transaction_id: UUID, fencing_token: int = 0) -> ParticipantRecord: ...
 
-    def abort(self, transaction_id: UUID) -> ParticipantRecord: ...
+    def abort(self, transaction_id: UUID, fencing_token: int = 0) -> ParticipantRecord: ...
 
     def get(self, transaction_id: UUID) -> ParticipantRecord: ...
 
@@ -81,44 +91,74 @@ class PostgresWalletParticipantRepository:
             connection.close()
 
     def prepare(
-        self, transaction_id: UUID, correlation_id: UUID, user_id: str, points: int
+        self,
+        transaction_id: UUID,
+        correlation_id: UUID,
+        user_id: str,
+        points: int,
+        fencing_token: int = 0,
     ) -> ParticipantRecord:
         expected_hash = request_hash(correlation_id, user_id, points)
         with self._transaction_lock(transaction_id):
-            existing = self._load(transaction_id)
-            if existing is not None:
-                if existing.request_hash is None:  # An earlier unknown ABORT created a tombstone.
-                    return self._record(existing)
-                if existing.request_hash != expected_hash:
-                    raise ParticipantConflict(
-                        "The transaction ID is already associated with a different "
-                        "prepare request.",
-                        transaction_id,
-                    )
-                if existing.state != "IN_DOUBT":
-                    return self._record(existing)
-                reconciled = self._reconcile_in_doubt(transaction_id)
-                if reconciled is not None:
-                    return reconciled
-            else:
-                self._insert_claim(transaction_id, correlation_id, user_id, points, expected_hash)
-
-            if self._effect_exists(transaction_id):
-                self._set_state(transaction_id, "ABORTED")
-                raise ParticipantConflict(
-                    "The transaction ID is already used by a Wallet deduction.", transaction_id
+            accepted, highest = check_fencing_token(
+                self.engine,
+                fencing_token,
+                transaction_id,
+                "wallet.prepare",
+                "two_phase_commit",
+            )
+            if not accepted:
+                raise StaleFencingToken(
+                    f"fencing token {fencing_token} is older than accepted token {highest}",
+                    transaction_id,
                 )
-            try:
-                vote = self._prepare_business_transaction(transaction_id, user_id, points)
-            except UniqueViolation as error:
-                self._set_state(transaction_id, "ABORTED")
-                raise ParticipantConflict(
-                    "The transaction ID is already used by a Wallet deduction.", transaction_id
-                ) from error
-            return self._set_state(transaction_id, vote)
+            return self._prepare_fenced(
+                transaction_id, correlation_id, user_id, points, fencing_token, expected_hash
+            )
 
-    def commit(self, transaction_id: UUID) -> ParticipantRecord:
+    def _prepare_fenced(
+        self,
+        transaction_id: UUID,
+        correlation_id: UUID,
+        user_id: str,
+        points: int,
+        fencing_token: int,
+        expected_hash: str,
+    ) -> ParticipantRecord:
+        existing = self._load(transaction_id)
+        if existing is not None:
+            if existing.request_hash is None:  # An earlier unknown ABORT created a tombstone.
+                return self._record(existing)
+            if existing.request_hash != expected_hash:
+                raise ParticipantConflict(
+                    "The transaction ID is already associated with a different prepare request.",
+                    transaction_id,
+                )
+            if existing.state != "IN_DOUBT":
+                return self._record(existing)
+            reconciled = self._reconcile_in_doubt(transaction_id)
+            if reconciled is not None:
+                return reconciled
+        else:
+            self._insert_claim(transaction_id, correlation_id, user_id, points, expected_hash)
+
+        if self._effect_exists(transaction_id):
+            self._set_state(transaction_id, "ABORTED")
+            raise ParticipantConflict(
+                "The transaction ID is already used by a Wallet deduction.", transaction_id
+            )
+        try:
+            vote = self._prepare_business_transaction(transaction_id, user_id, points)
+        except UniqueViolation as error:
+            self._set_state(transaction_id, "ABORTED")
+            raise ParticipantConflict(
+                "The transaction ID is already used by a Wallet deduction.", transaction_id
+            ) from error
+        return self._set_state(transaction_id, vote)
+
+    def commit(self, transaction_id: UUID, fencing_token: int = 0) -> ParticipantRecord:
         with self._transaction_lock(transaction_id):
+            self._accept_decision_token(transaction_id, "wallet.commit", fencing_token)
             current = self._load(transaction_id)
             if current is None:
                 raise ParticipantTransactionNotFound(
@@ -142,8 +182,9 @@ class PostgresWalletParticipantRepository:
                 )
             return self._set_state(transaction_id, "COMMITTED")
 
-    def abort(self, transaction_id: UUID) -> ParticipantRecord:
+    def abort(self, transaction_id: UUID, fencing_token: int = 0) -> ParticipantRecord:
         with self._transaction_lock(transaction_id):
+            self._accept_decision_token(transaction_id, "wallet.abort", fencing_token)
             current = self._load(transaction_id)
             if current is None:
                 with self.engine.begin() as connection:
@@ -175,6 +216,15 @@ class PostgresWalletParticipantRepository:
                 "The transaction is unknown to the Wallet participant.", transaction_id
             )
         return self._record(current)
+
+    def _accept_decision_token(self, transaction_id: UUID, command_type: str, token: int) -> None:
+        accepted, highest = check_fencing_token(
+            self.engine, token, transaction_id, command_type, "two_phase_commit"
+        )
+        if not accepted:
+            raise StaleFencingToken(
+                f"fencing token {token} is older than accepted token {highest}", transaction_id
+            )
 
     def _insert_claim(
         self,

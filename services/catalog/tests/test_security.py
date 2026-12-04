@@ -26,7 +26,8 @@ class FailingDependency:
 
 
 class CommittingParticipant:
-    def commit(self, transaction_id):
+    def commit(self, transaction_id, fencing_token=0):
+        assert fencing_token == 0
         return ParticipantResponse(
             transaction_id=transaction_id, state="COMMITTED", updated_at=datetime.now(UTC)
         )

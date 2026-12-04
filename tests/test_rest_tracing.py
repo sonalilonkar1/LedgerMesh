@@ -73,7 +73,11 @@ def participant_server():
 
 def test_a_2pc_participant_call_joins_the_coordinators_trace(participant_server):
     record = SimpleNamespace(
-        transaction_id=uuid4(), correlation_id=uuid4(), user_id="user-1", total_points=100
+        transaction_id=uuid4(),
+        correlation_id=uuid4(),
+        user_id="user-1",
+        total_points=100,
+        fencing_token=0,
     )
     with tracer().start_as_current_span("coordinator 2pc") as workflow:
         vote = HttpWalletParticipant(participant_server.url).prepare(record)

@@ -42,6 +42,8 @@ class WalletPrepareRequest(StrictModel):
     correlation_id: UUID
     user_id: str = Field(min_length=1)
     points: int = Field(gt=0, le=POSTGRES_BIGINT_MAX)
+    # Default preserves compatibility with existing v1 callers.
+    fencing_token: int = Field(default=0, ge=0)
 
 
 class ParticipantResponse(StrictModel):

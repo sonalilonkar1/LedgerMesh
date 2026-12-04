@@ -65,6 +65,8 @@ class CatalogPrepareRequest(StrictModel):
     quantity: int = Field(gt=0, le=POSTGRES_INTEGER_MAX)
     expected_reward_version: int = Field(ge=0, le=POSTGRES_BIGINT_MAX)
     expected_point_cost: int = Field(gt=0, le=POSTGRES_BIGINT_MAX)
+    # Default preserves compatibility with existing v1 callers.
+    fencing_token: int = Field(default=0, ge=0)
 
 
 class ParticipantResponse(StrictModel):

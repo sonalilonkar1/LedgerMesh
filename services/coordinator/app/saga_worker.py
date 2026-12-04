@@ -69,7 +69,12 @@ async def run(
         )
 
     if leadership is None:
-        await _run_active(stop, is_leader=lambda: True, serve_metrics=serve_metrics)
+        await _run_active(
+            stop,
+            is_leader=lambda: True,
+            current_fencing_token=None,
+            serve_metrics=serve_metrics,
+        )
         return
 
     while not stop.is_set():
@@ -83,6 +88,9 @@ async def run(
             _run_active(
                 active_stop,
                 is_leader=lambda: leadership.is_leader,
+                current_fencing_token=lambda: (
+                    leadership.fencing_token if leadership.is_leader else None
+                ),
                 serve_metrics=serve_metrics,
             )
         )
@@ -107,6 +115,7 @@ async def _run_active(
     stop: asyncio.Event,
     *,
     is_leader,
+    current_fencing_token,
     serve_metrics: bool,
 ) -> None:
     policy = RetryPolicy.from_env()  # fails fast on an invalid LM_RETRY_* value
@@ -124,7 +133,7 @@ async def _run_active(
             attempted.append(client)
             await client.start()
 
-        machine = CoordinatorSagaMachine()
+        machine = CoordinatorSagaMachine(current_fencing_token=current_fencing_token)
         handler = CoordinatorSagaResultHandler(machine, is_leader=is_leader)
         router = FailureRouter(producer, consumer=CONSUMER_GROUP, policy=policy)
         # Both consumers share the inbox name, so a retried result is still a duplicate.
