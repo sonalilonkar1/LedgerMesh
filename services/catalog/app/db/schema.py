@@ -39,8 +39,8 @@ rewards = Table(
     Column("point_cost", BigInteger, nullable=False),
     Column("total_inventory", Integer, nullable=False),
     Column("available_inventory", Integer, nullable=False),
-    # Optimistic concurrency (ADR-001 section 8.4); also the reward version that
-    # Catalog prepare compares with expected_reward_version (LM-004).
+    # Optimistic concurrency (ADR-001 section 8.4). Every reservation bumps it, so the
+    # Catalog never rejects a request because of a version the Coordinator quoted.
     Column("version", BigInteger, nullable=False, server_default=text("0")),
     Column("created_at", DateTime(timezone=True), nullable=False, server_default=func.now()),
     Column("updated_at", DateTime(timezone=True), nullable=False, server_default=func.now()),
