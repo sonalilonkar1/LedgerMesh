@@ -195,8 +195,17 @@ LM-036.
 - A crash shows up as failed requests (`HTTP 0`). A transaction that is not final
   yet is waiting for recovery.
 
-## Not yet covered
+## Fault coverage
 
-Network latency and cut connections (Toxiproxy), duplicate and out-of-order
-events, faults on the Saga workers, and a Locust scenario for competing
-redemptions (LM-045).
+Covered here: Coordinator, participant and Audit Ledger crashes (`kill`), stalled
+or unresponsive services (`pause`, which clients see as timeouts), graceful stops
+(`stop`), and Kafka interruption (`kill`, `pause` or `stop` on `kafka`). Each has a
+repeatable trigger and cleanup, a `fault_id` in `faults.jsonl`, and the invariant
+check after the run; `test_each_supported_fault_is_triggered_cleaned_up_recorded_and_checked`
+covers every kind on a service and on Kafka. Races are covered by LM-045
+(`tests/integration/test_*_competing.py`).
+
+Not covered yet, tracked in #<follow-up issue>: duplicate and out-of-order event
+injection, network latency and cut connections (Toxiproxy), faults on the Saga
+workers (they run on the host, not in Compose), and a Locust scenario for
+competing redemptions.
