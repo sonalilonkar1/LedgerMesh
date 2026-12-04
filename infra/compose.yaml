@@ -38,14 +38,17 @@ services:
     volumes:
       - kafka_data:/var/lib/kafka/data
     healthcheck:
-      test: ["CMD-SHELL", "/opt/kafka/bin/kafka-topics.sh --bootstrap-server localhost:19092 --list >/dev/null 2>&1"]
+      test:
+        [
+          "CMD-SHELL",
+          "/opt/kafka/bin/kafka-topics.sh --bootstrap-server localhost:19092 --list >/dev/null 2>&1",
+        ]
       interval: 10s
       timeout: 10s
       retries: 12
       start_period: 20s
     networks: [backend]
 
-  # Three independent etcd members; quorum is retained if one member fails.
   etcd-1:
     image: quay.io/coreos/etcd:v3.5.17
     restart: unless-stopped
@@ -63,7 +66,14 @@ services:
     ports: ["${ETCD_PORT_1:-23791}:2379"]
     volumes: [etcd_1_data:/etcd-data]
     healthcheck:
-      test: ["CMD", "etcdctl", "--endpoints=http://127.0.0.1:2379", "endpoint", "health"]
+      test:
+        [
+          "CMD",
+          "etcdctl",
+          "--endpoints=http://127.0.0.1:2379",
+          "endpoint",
+          "health",
+        ]
       interval: 5s
       timeout: 3s
       retries: 20
@@ -87,7 +97,14 @@ services:
     ports: ["${ETCD_PORT_2:-23792}:2379"]
     volumes: [etcd_2_data:/etcd-data]
     healthcheck:
-      test: ["CMD", "etcdctl", "--endpoints=http://127.0.0.1:2379", "endpoint", "health"]
+      test:
+        [
+          "CMD",
+          "etcdctl",
+          "--endpoints=http://127.0.0.1:2379",
+          "endpoint",
+          "health",
+        ]
       interval: 5s
       timeout: 3s
       retries: 20
@@ -111,15 +128,20 @@ services:
     ports: ["${ETCD_PORT_3:-23793}:2379"]
     volumes: [etcd_3_data:/etcd-data]
     healthcheck:
-      test: ["CMD", "etcdctl", "--endpoints=http://127.0.0.1:2379", "endpoint", "health"]
+      test:
+        [
+          "CMD",
+          "etcdctl",
+          "--endpoints=http://127.0.0.1:2379",
+          "endpoint",
+          "health",
+        ]
       interval: 5s
       timeout: 3s
       retries: 20
       start_period: 10s
     networks: [backend]
-  # Trace store and UI (LM-033). Services send OTLP over HTTP to jaeger:4318
-  # on the private network; only the UI is published. Traces are in memory,
-  # so they reset when the container restarts.
+
   jaeger:
     image: jaegertracing/all-in-one:1.62.0
     restart: unless-stopped
@@ -202,8 +224,12 @@ services:
     build:
       context: ..
       dockerfile: infra/Dockerfile.service
-    # Apply migrations (LM-005) before serving; a failed migration stops the container.
-    command: ["sh", "-c", "alembic -c services/coordinator/alembic.ini upgrade head && exec python -m uvicorn services.coordinator.app.main:app --host 0.0.0.0 --port 8000"]
+    command:
+      [
+        "sh",
+        "-c",
+        "alembic -c services/coordinator/alembic.ini upgrade head && exec python -m uvicorn services.coordinator.app.main:app --host 0.0.0.0 --port 8000",
+      ]
     init: true
     ports:
       - "${COORDINATOR_PORT:-8000}:8000"
@@ -235,17 +261,26 @@ services:
         condition: service_healthy
     healthcheck:
       <<: *service-healthcheck
-      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8000/health', timeout=2)"]
+      test:
+        [
+          "CMD",
+          "python",
+          "-c",
+          "import urllib.request; urllib.request.urlopen('http://localhost:8000/health', timeout=2)",
+        ]
     networks: [backend]
 
-  # Optional second instance for demonstrating that only the lease holder
-  # accepts writes. Start with: docker compose --profile leadership-demo up.
   coordinator-follower:
     profiles: [leadership-demo]
     build:
       context: ..
       dockerfile: infra/Dockerfile.service
-    command: ["sh", "-c", "alembic -c services/coordinator/alembic.ini upgrade head && exec python -m uvicorn services.coordinator.app.main:app --host 0.0.0.0 --port 8000"]
+    command:
+      [
+        "sh",
+        "-c",
+        "alembic -c services/coordinator/alembic.ini upgrade head && exec python -m uvicorn services.coordinator.app.main:app --host 0.0.0.0 --port 8000",
+      ]
     init: true
     ports:
       - "${COORDINATOR_FOLLOWER_PORT:-8004}:8000"
@@ -276,14 +311,25 @@ services:
         condition: service_healthy
     healthcheck:
       <<: *service-healthcheck
-      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8000/health', timeout=2)"]
+      test:
+        [
+          "CMD",
+          "python",
+          "-c",
+          "import urllib.request; urllib.request.urlopen('http://localhost:8000/health', timeout=2)",
+        ]
     networks: [backend]
 
   wallet:
     build:
       context: ..
       dockerfile: infra/Dockerfile.service
-    command: ["sh", "-c", "alembic -c services/wallet/alembic.ini upgrade head && exec python -m uvicorn services.wallet.app.main:app --host 0.0.0.0 --port 8001"]
+    command:
+      [
+        "sh",
+        "-c",
+        "alembic -c services/wallet/alembic.ini upgrade head && exec python -m uvicorn services.wallet.app.main:app --host 0.0.0.0 --port 8001",
+      ]
     init: true
     ports:
       - "${WALLET_PORT:-8001}:8001"
@@ -300,14 +346,25 @@ services:
         condition: service_healthy
     healthcheck:
       <<: *service-healthcheck
-      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8001/health', timeout=2)"]
+      test:
+        [
+          "CMD",
+          "python",
+          "-c",
+          "import urllib.request; urllib.request.urlopen('http://localhost:8001/health', timeout=2)",
+        ]
     networks: [backend]
 
   catalog:
     build:
       context: ..
       dockerfile: infra/Dockerfile.service
-    command: ["sh", "-c", "alembic -c services/catalog/alembic.ini upgrade head && exec python -m uvicorn services.catalog.app.main:app --host 0.0.0.0 --port 8002"]
+    command:
+      [
+        "sh",
+        "-c",
+        "alembic -c services/catalog/alembic.ini upgrade head && exec python -m uvicorn services.catalog.app.main:app --host 0.0.0.0 --port 8002",
+      ]
     init: true
     ports:
       - "${CATALOG_PORT:-8002}:8002"
@@ -324,14 +381,25 @@ services:
         condition: service_healthy
     healthcheck:
       <<: *service-healthcheck
-      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8002/health', timeout=2)"]
+      test:
+        [
+          "CMD",
+          "python",
+          "-c",
+          "import urllib.request; urllib.request.urlopen('http://localhost:8002/health', timeout=2)",
+        ]
     networks: [backend]
 
   audit-ledger:
     build:
       context: ..
       dockerfile: infra/Dockerfile.service
-    command: ["sh", "-c", "alembic -c services/audit_ledger/alembic.ini upgrade head && exec python -m uvicorn services.audit_ledger.app.main:app --host 0.0.0.0 --port 8003"]
+    command:
+      [
+        "sh",
+        "-c",
+        "alembic -c services/audit_ledger/alembic.ini upgrade head && exec python -m uvicorn services.audit_ledger.app.main:app --host 0.0.0.0 --port 8003",
+      ]
     init: true
     ports:
       - "${AUDIT_LEDGER_PORT:-8003}:8003"
@@ -348,11 +416,56 @@ services:
         condition: service_healthy
     healthcheck:
       <<: *service-healthcheck
-      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8003/health', timeout=2)"]
+      test:
+        [
+          "CMD",
+          "python",
+          "-c",
+          "import urllib.request; urllib.request.urlopen('http://localhost:8003/health', timeout=2)",
+        ]
     networks: [backend]
 
-  # Metrics (LM-034): Prometheus scrapes every service, Grafana shows the
-  # 2PC-vs-Saga comparison dashboard at http://localhost:3000.
+  web:
+    build:
+      context: ..
+      dockerfile: infra/Dockerfile.service
+    command:
+      [
+        "python",
+        "-m",
+        "uvicorn",
+        "services.web.app.main:app",
+        "--host",
+        "0.0.0.0",
+        "--port",
+        "8080",
+      ]
+    init: true
+    ports:
+      - "${WEB_PORT:-8080}:8080"
+    environment:
+      SERVICE_NAME: web
+      COORDINATOR_URL: http://coordinator:8000
+      WALLET_URL: http://wallet:8001
+      CATALOG_URL: http://catalog:8002
+    depends_on:
+      coordinator:
+        condition: service_healthy
+      wallet:
+        condition: service_healthy
+      catalog:
+        condition: service_healthy
+    healthcheck:
+      <<: *service-healthcheck
+      test:
+        [
+          "CMD",
+          "python",
+          "-c",
+          "import urllib.request; urllib.request.urlopen('http://localhost:8080/health', timeout=2)",
+        ]
+    networks: [backend]
+
   prometheus:
     image: prom/prometheus:v3.5.0
     restart: unless-stopped
@@ -364,7 +477,6 @@ services:
     volumes:
       - ./prometheus/prometheus.yml:/etc/prometheus/prometheus.yml:ro
       - prometheus_data:/prometheus
-    # Workers and the invariant exporter run on the host (Linux needs this mapping).
     extra_hosts:
       - "host.docker.internal:host-gateway"
     depends_on: [coordinator, wallet, catalog, audit-ledger]
@@ -381,7 +493,6 @@ services:
     ports:
       - "${GRAFANA_PORT:-3000}:3000"
     environment:
-      # Local only: anonymous read access to the provisioned dashboard.
       GF_AUTH_ANONYMOUS_ENABLED: "true"
       GF_AUTH_ANONYMOUS_ORG_ROLE: Viewer
       GF_DASHBOARDS_DEFAULT_HOME_DASHBOARD_PATH: /var/lib/grafana/dashboards/ledgermesh-comparison.json
@@ -409,4 +520,3 @@ volumes:
   etcd_3_data:
   prometheus_data:
   grafana_data:
-
