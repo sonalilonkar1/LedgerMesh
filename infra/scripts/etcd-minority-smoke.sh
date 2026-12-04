@@ -9,8 +9,10 @@ LEADER_CONTAINER=""
 FOLLOWER_CONTAINER=""
 ACTIVE_CONTAINER=""
 idempotency_header="Idempotency-Key"
-isolated_request_key="isolated"
-authoritative_request_key="authoritative"
+inflight_request_key="inflight-$(python3 -c 'import uuid; print(uuid.uuid4())')"
+isolated_request_key="isolated-$(python3 -c 'import uuid; print(uuid.uuid4())')"
+authoritative_request_key="authoritative-$(python3 -c 'import uuid; print(uuid.uuid4())')"
+lease_ttl="${LEDGERMESH_LEASE_TTL_SECONDS:-10}"
 
 cleanup() {
   if [[ -n "$PROJECT_NETWORK" && -n "$ACTIVE_CONTAINER" ]]; then
@@ -35,7 +37,13 @@ for _attempt in {1..30}; do
   [[ "$(metric "$leader_port")" == "1.0" || "$(metric "$follower_port")" == "1.0" ]] && break
   sleep 1
 done
-if [[ "$(metric "$leader_port")" == "1.0" ]]; then
+leader_state="$(metric "$leader_port" || true)"
+follower_state="$(metric "$follower_port" || true)"
+if [[ "$leader_state" != "1.0" && "$follower_state" != "1.0" ]]; then
+  echo "No Coordinator acquired leadership" >&2
+  exit 1
+fi
+if [[ "$leader_state" == "1.0" ]]; then
   active_port="$leader_port"
   standby_port="$follower_port"
   ACTIVE_CONTAINER="$LEADER_CONTAINER"
@@ -47,11 +55,41 @@ fi
 
 echo "active Coordinator port: $active_port"
 echo "isolating container $ACTIVE_CONTAINER from $PROJECT_NETWORK"
+payload='{"user_id":"lm040-user","reward_id":"lm040-reward","quantity":1,"coordination_mode":"two_phase_commit"}'
+inflight_response="$(curl --fail --silent \
+  -X POST "http://localhost:$active_port/v1/redemptions" \
+  -H 'Content-Type: application/json' \
+  -H "$idempotency_header: $inflight_request_key" \
+  --data "$payload")"
+inflight_transaction_id="$(python3 -c \
+  'import json,sys; print(json.load(sys.stdin)["transaction_id"])' \
+  <<<"$inflight_response")"
+
+inflight_initial_status="$(curl --fail --silent \
+  "http://localhost:$active_port/v1/redemptions/$inflight_transaction_id" \
+  | python3 -c 'import json,sys; print(json.load(sys.stdin)["status"])')"
+
+case "$inflight_initial_status" in
+  COMPLETED|COMMITTED|ABORTED|COMPENSATED|FAILED|REJECTED)
+    echo "In-flight redemption completed before isolation" >&2
+    exit 1
+    ;;
+esac
+
 docker network disconnect "$PROJECT_NETWORK" "$ACTIVE_CONTAINER"
-sleep 12
 
 # Reconnect after lease expiry so the stale process can be inspected. A process
 # that exits on lease loss is also a valid minority-side stop.
+lease_timeout=$((lease_ttl * 3 + 10))
+lease_deadline=$((SECONDS + lease_timeout))
+while (( SECONDS < lease_deadline )); do
+  if ! docker inspect -f '{{.State.Running}}' "$ACTIVE_CONTAINER" 2>/dev/null | grep -q true; then
+    break
+  fi
+  stale_metric="$(metric "$active_port" || true)"
+  [[ "$stale_metric" == "0.0" ]] && break
+  sleep 1
+done
 if docker network connect "$PROJECT_NETWORK" "$ACTIVE_CONTAINER" >/dev/null 2>&1; then
   sleep 1
   stale_metric="$(metric "$active_port" || true)"
@@ -64,34 +102,65 @@ else
 fi
 test "$(metric "$standby_port")" = "1.0"
 
-payload='{"user_id":"lm040-user","reward_id":"lm040-reward","quantity":1,"coordination_mode":"saga"}'
+# The redemption created before isolation must be completed or reconciled by
+# the new leader, with exactly one terminal transition.
+inflight_status=""
+inflight_terminal_status=""
+for _attempt in {1..60}; do
+  inflight_status="$(curl --fail --silent \
+    "http://localhost:$standby_port/v1/redemptions/$inflight_transaction_id" \
+    | python3 -c 'import json,sys; print(json.load(sys.stdin)["status"])' || true)"
+  case "$inflight_status" in
+    COMPLETED|COMMITTED|ABORTED|COMPENSATED|FAILED|REJECTED)
+      inflight_terminal_status="$inflight_status"
+      break
+      ;;
+  esac
+  sleep 1
+done
+test -n "${inflight_terminal_status:-}"
+test "$inflight_status" = "$inflight_terminal_status"
+inflight_transitions="$(curl --fail --silent \
+  "http://localhost:$standby_port/internal/v1/redemptions/$inflight_transaction_id/transitions")"
+inflight_terminal_count="$(python3 -c \
+  'import json,sys; rows=json.load(sys.stdin); terminal={"COMPLETED","COMMITTED","ABORTED","COMPENSATED","FAILED","REJECTED"}; print(sum(row.get("to_status") in terminal for row in rows))' \
+  <<<"$inflight_transitions")"
+test "$inflight_terminal_count" -eq 1
+
+# The new leader must also accept a fresh redemption after failover.
+payload='{"user_id":"lm040-user","reward_id":"lm040-reward","quantity":1,"coordination_mode":"two_phase_commit"}'
 old_status="$(curl --silent --output /dev/null --write-out '%{http_code}' \
   -X POST "http://localhost:$active_port/v1/redemptions" \
-  -H 'Content-Type: application/json' \
-  -H "$idempotency_header: $isolated_request_key" \
+  -H 'Content-Type: application/json' -H "$idempotency_header: $isolated_request_key" \
   --data "$payload")"
 new_response="$(curl --fail --silent \
   -X POST "http://localhost:$standby_port/v1/redemptions" \
-  -H 'Content-Type: application/json' \
-  -H "$idempotency_header: $authoritative_request_key" \
+  -H 'Content-Type: application/json' -H "$idempotency_header: $authoritative_request_key" \
   --data "$payload")"
 test "$old_status" = "$stale_http_expected"
 
 transaction_id="$(python3 -c 'import json,sys; print(json.load(sys.stdin)["transaction_id"])' <<<"$new_response")"
+terminal_status=""
+status=""
 for _attempt in {1..30}; do
   status="$(curl --fail --silent "http://localhost:$standby_port/v1/redemptions/$transaction_id" \
     | python3 -c 'import json,sys; print(json.load(sys.stdin)["status"])' || true)"
   case "$status" in
-    COMPLETED|COMMITTED|ABORTED|COMPENSATED|FAILED|REJECTED) break ;;
+    COMPLETED|COMMITTED|ABORTED|COMPENSATED|FAILED|REJECTED)
+      terminal_status="$status"
+      break
+      ;;
   esac
   sleep 1
 done
+test -n "${terminal_status:-}"
 transitions="$(curl --fail --silent \
   "http://localhost:$standby_port/internal/v1/redemptions/$transaction_id/transitions")"
 terminal_count="$(python3 -c \
   'import json,sys; rows=json.load(sys.stdin); terminal={"COMPLETED","COMMITTED","ABORTED","COMPENSATED","FAILED","REJECTED"}; print(sum(row.get("to_status") in terminal for row in rows))' \
   <<<"$transitions")"
-test "$terminal_count" -le 1
+test "$terminal_count" -eq 1
+test "$status" = "$terminal_status"
 
 # Advance Wallet's high-water mark with the current etcd leadership revision.
 # The demo redemption may fail before reaching Wallet, so it cannot do this.
