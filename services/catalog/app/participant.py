@@ -5,6 +5,8 @@ from __future__ import annotations
 import hashlib
 import json
 import logging
+import os
+import threading
 from collections.abc import Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass
@@ -14,7 +16,7 @@ from uuid import UUID
 
 from ledgermesh_messaging import record_prepared_hold
 from psycopg import connect, sql
-from psycopg.errors import UniqueViolation
+from psycopg.errors import LockNotAvailable, UniqueViolation
 from sqlalchemy import Engine, insert, select, text, update
 from sqlalchemy.engine import make_url
 
@@ -27,6 +29,16 @@ from services.catalog.app.errors import (
 from services.catalog.app.fencing import check_fencing_token
 
 logger = logging.getLogger(__name__)
+
+# A prepare that waits on the row lock of an already PREPARED transaction holds a
+# pooled connection until the Coordinator decides that transaction. If every pooled
+# connection is held that way, the decision that would release the lock cannot get
+# one, and the participant stays stuck (LM-057). So:
+# - only a few prepares run at once; the rest queue without holding a connection,
+#   which leaves the rest of the pool for commit/abort, and
+# - a prepare that cannot get its row lock in time votes NO instead of waiting forever.
+DEFAULT_PREPARE_SLOTS = int(os.environ.get("CATALOG_PREPARE_SLOTS", "4"))
+DEFAULT_PREPARE_LOCK_TIMEOUT_MS = int(os.environ.get("CATALOG_PREPARE_LOCK_TIMEOUT_MS", "5000"))
 
 
 @dataclass(frozen=True)
@@ -81,8 +93,16 @@ def prepared_gid(transaction_id: UUID) -> str:
 
 
 class PostgresCatalogParticipantRepository:
-    def __init__(self, engine: Engine) -> None:
+    def __init__(
+        self,
+        engine: Engine,
+        *,
+        prepare_slots: int = DEFAULT_PREPARE_SLOTS,
+        prepare_lock_timeout_ms: int = DEFAULT_PREPARE_LOCK_TIMEOUT_MS,
+    ) -> None:
         self.engine = engine
+        self._prepare_slots = threading.BoundedSemaphore(max(prepare_slots, 1))
+        self._prepare_lock_timeout_ms = prepare_lock_timeout_ms
 
     @contextmanager
     def _transaction_lock(self, transaction_id: UUID) -> Iterator[None]:
@@ -114,7 +134,7 @@ class PostgresCatalogParticipantRepository:
             expected_reward_version,
             expected_point_cost,
         )
-        with self._transaction_lock(transaction_id):
+        with self._prepare_slots, self._transaction_lock(transaction_id):
             accepted, highest = check_fencing_token(
                 self.engine,
                 fencing_token,
@@ -294,6 +314,12 @@ class PostgresCatalogParticipantRepository:
         )
         connection = connect(url.render_as_string(hide_password=False))
         try:
+            # Wait for a row lock held by another PREPARED transaction only for a
+            # bounded time; past that, vote NO rather than hold the slot forever.
+            connection.execute(
+                "SELECT set_config('lock_timeout', %s, false)",
+                (f"{self._prepare_lock_timeout_ms}ms",),
+            )
             # Optimistic concurrency (LM-028): one compare-and-set against the
             # version and price the Coordinator quoted. The check and the write
             # are a single statement, so no lock is taken before deciding. If the
@@ -330,6 +356,14 @@ class PostgresCatalogParticipantRepository:
                 sql.SQL("PREPARE TRANSACTION {}").format(sql.Literal(prepared_gid(transaction_id)))
             )
             return "PREPARED"
+        except LockNotAvailable:
+            logger.warning(
+                "2PC prepare voted NO: row lock not available within %d ms",
+                self._prepare_lock_timeout_ms,
+                extra={"transaction_id": transaction_id},
+            )
+            connection.rollback()
+            return "ABORTED"
         finally:
             connection.close()
 
