@@ -1,0 +1,34 @@
+{
+  "trials": 3,
+  "users": 5,
+  "run_time": "30s",
+  "settle_timeout": "60s",
+  "think_time": "1-2",
+  "configurations": [
+    {
+      "name": "baseline",
+      "faults": [],
+      "modes": ["two_phase_commit", "saga"]
+    },
+    {
+      "name": "coordinator-kill",
+      "faults": ["kill:coordinator@10s+5s"],
+      "modes": ["two_phase_commit", "saga"]
+    },
+    {
+      "name": "wallet-pause",
+      "faults": ["pause:wallet@10s+5s"],
+      "modes": ["two_phase_commit", "saga"]
+    },
+    {
+      "name": "catalog-stop",
+      "faults": ["stop:catalog@10s+5s"],
+      "modes": ["two_phase_commit", "saga"]
+    },
+    {
+      "name": "kafka-kill",
+      "faults": ["kill:kafka@10s+5s"],
+      "modes": ["saga"]
+    }
+  ]
+}
