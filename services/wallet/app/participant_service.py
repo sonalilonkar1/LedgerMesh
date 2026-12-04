@@ -17,15 +17,19 @@ class WalletParticipantService:
     def prepare(self, transaction_id: UUID, request: WalletPrepareRequest) -> ParticipantResponse:
         return self._response(
             self.repository.prepare(
-                transaction_id, request.correlation_id, request.user_id, request.points
+                transaction_id,
+                request.correlation_id,
+                request.user_id,
+                request.points,
+                request.fencing_token,
             )
         )
 
-    def commit(self, transaction_id: UUID) -> ParticipantResponse:
-        return self._response(self.repository.commit(transaction_id))
+    def commit(self, transaction_id: UUID, fencing_token: int = 0) -> ParticipantResponse:
+        return self._response(self.repository.commit(transaction_id, fencing_token))
 
-    def abort(self, transaction_id: UUID) -> ParticipantResponse:
-        return self._response(self.repository.abort(transaction_id))
+    def abort(self, transaction_id: UUID, fencing_token: int = 0) -> ParticipantResponse:
+        return self._response(self.repository.abort(transaction_id, fencing_token))
 
     def get(self, transaction_id: UUID) -> ParticipantResponse:
         return self._response(self.repository.get(transaction_id))
