@@ -86,12 +86,6 @@ def test_last_unit_race_has_exactly_one_winner_and_no_trace_from_the_losers(
     assert_zero_violations(harness, lm017_report, f"2pc last-unit race seed {seed}")
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="#108: the 2PC Catalog prepare votes NO when the Coordinator-quoted reward "
-    "version is stale (ADR-001 lines 180, 191), so racing redemptions of one reward abort "
-    "even with stock and balance left. Remove this mark once that issue is fixed.",
-)
 @pytest.mark.parametrize("seed", SEEDS)
 def test_same_reward_race_with_enough_stock_and_balance_lets_every_redemption_succeed(
     harness: Harness, lm017_report, seed: int
