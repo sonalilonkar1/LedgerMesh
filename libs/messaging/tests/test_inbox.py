@@ -9,7 +9,7 @@ from ledgermesh_messaging import (
     outbox,
     process_once,
 )
-from ledgermesh_messaging.metrics import render_metrics
+from prometheus_client import REGISTRY
 from sqlalchemy import func, select, update
 
 from .conftest import counters, increment_and_reply, make_envelope, read_counter
@@ -242,12 +242,12 @@ async def test_rejection_metrics_use_explicit_event_types_not_suffix_guessing(se
         rejection_event_types={"catalog.reservation_rejected"},
     )
 
-    metrics = render_metrics()
-    assert (
-        f'ledgermesh_saga_rejections_total{{consumer="{consumer}",service="catalog",'
-        'reason="insufficient_inventory"} 1'
-    ) in metrics
-    assert (
-        f'ledgermesh_saga_rejections_total{{consumer="{consumer}",service="catalog",reason="conflict"}}'
-        not in metrics
-    )
+    # Read the samples, not the text: prometheus_client orders the labels itself.
+    def rejections(reason):
+        return REGISTRY.get_sample_value(
+            "ledgermesh_saga_rejections_total",
+            {"consumer": consumer, "service": "catalog", "reason": reason},
+        )
+
+    assert rejections("insufficient_inventory") == 1
+    assert rejections("conflict") is None

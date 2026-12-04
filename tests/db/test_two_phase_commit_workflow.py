@@ -35,12 +35,12 @@ class Participant:
             raise ParticipantUnavailable("prepare timeout")
         return ParticipantVote(self.vote)
 
-    def commit(self, transaction_id):
+    def commit(self, transaction_id, fencing_token=0):
         self.final_calls.append(("commit", transaction_id))
         if self.fail_final:
             raise ParticipantUnavailable("commit timeout")
 
-    def abort(self, transaction_id):
+    def abort(self, transaction_id, fencing_token=0):
         self.final_calls.append(("abort", transaction_id))
         if self.fail_final:
             raise ParticipantUnavailable("abort timeout")

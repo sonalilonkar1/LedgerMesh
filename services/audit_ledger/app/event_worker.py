@@ -18,11 +18,13 @@ from ledgermesh_messaging import (
     InboxConsumer,
     PermanentError,
     RetryPolicy,
+    configure_tracing,
     create_consumer,
     create_producer,
     create_retry_consumer,
     in_version_order,
     start_metrics_server,
+    trace_engine,
 )
 from ledgermesh_messaging.logs import configure_logging
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
@@ -88,7 +90,7 @@ def bootstrap_servers() -> str:
 
 async def run(stop: asyncio.Event) -> None:
     policy = RetryPolicy.from_env()
-    engine = create_async_engine(database_url(), pool_pre_ping=True)
+    engine = trace_engine(create_async_engine(database_url(), pool_pre_ping=True))
     sessions = async_sessionmaker(engine, expire_on_commit=False)
     consumer = create_consumer(bootstrap_servers(), CONSUMER_GROUP, REDEMPTION_EVENTS.name)
     retry_consumer = create_retry_consumer(bootstrap_servers(), REDEMPTION_EVENTS)
@@ -120,6 +122,7 @@ async def run(stop: asyncio.Event) -> None:
 
 def main() -> None:
     configure_logging("audit-ledger")
+    configure_tracing("audit-ledger")
 
     async def serve() -> None:
         stop = asyncio.Event()
