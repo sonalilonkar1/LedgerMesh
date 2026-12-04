@@ -48,6 +48,31 @@ Measurements, explicit scenario checks, and automatic per-test checks are
 recorded in `artifacts/2pc-integration.json`. JUnit results are written to
 `artifacts/2pc-integration.xml`; CI retains both for 14 days.
 
+## Competing redemptions (LM-045)
+
+`test_2pc_competing.py` and `test_saga_competing.py` release 8 redemptions at
+the same moment (a thread barrier) against real PostgreSQL and check how many
+win and that the losers leave no trace:
+
+| Race | Shared resource | Expected in both modes |
+|---|---|---|
+| Same user, balance for 2, one reward per redemption | Wallet balance | exactly 2 succeed, balance 0 |
+| Last unit of one reward | Catalog stock | exactly 1 succeeds, stock 0, losers refunded |
+| One reward with enough stock and balance | nothing scarce | all 8 succeed |
+
+The last row used to be a strict `xfail` in 2PC, because the Catalog prepare voted NO when the
+Coordinator-quoted reward version was stale. #108 fixed that: the participant now reloads the
+reward and retries, so both modes pass it.
+
+The Saga tests keep the real Wallet, Catalog and Coordinator handlers and
+databases but replace Kafka with an in-process pump, so each round of messages is
+delivered concurrently and the run is self-contained.
+
+Each test runs for seeds 1, 2 and 3 (`pytest -k "same_user and 2"`). A seed fixes
+the submission order only; the interleaving after the barrier is decided by the
+OS scheduler and PostgreSQL, so failures report every outcome instead of relying
+on replay.
+
 To use a different PostgreSQL server:
 
 ```bash
@@ -70,3 +95,13 @@ results, early-release tombstones, malformed messages, and restart redelivery.
 `tests/db/test_saga_duplicate_delivery.py` (LM-029) races duplicate Wallet and
 Catalog deliveries against PostgreSQL and scrapes the workers' real metrics
 endpoint to verify duplicate and rejection counter increments.
+
+## Hosted staging checks (LM-048)
+
+`tests/infra/test_staging_*.py` run offline in `make check`. They read
+`infra/staging/compose.yaml` and the Caddyfile (replaying the gateway's routes
+against allowed and forbidden paths), run `provision.sh` and `bootstrap-wif.sh`
+with `--dry-run` and a fake `gcloud`, run `render-env.sh` and `stack.sh` with
+fake `gcloud`, `curl` and `docker`, and scan the staging files for committed
+credentials. The live checks are `infra/staging/stack.sh verify all` against a
+running stack; see `docs/deployment/staging.md`.

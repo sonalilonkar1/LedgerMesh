@@ -11,6 +11,8 @@ A redemption spans independently owned Wallet, Rewards Catalog, Coordinator, and
 - [Project Proposal](Project_Proposal.md) — project motivation, business value, proposed architecture, technologies, experiments, and expected deliverables
 - [ADR-001: Architecture Decisions and Correctness Invariants](docs/architecture/ADR-001-ledgermesh-architecture-and-correctness.md) — canonical service boundaries, state models, recovery rules, message semantics, and correctness invariants
 - [Local Development Guide](docs/development.md) — setup, service commands, and testing instructions
+- [ADR-002: Hosted Staging Environment](docs/architecture/ADR-002-hosted-staging.md) — provider, architecture, cost estimate, and alternatives for staging
+- [Hosted Staging Runbook](docs/deployment/staging.md) — provisioning, operations, recovery, and teardown of the staging environment. Staging URL: https://34-83-5-88.sslip.io
 - [Security and Operational Safeguards](docs/security.md) — `LEDGERMESH_ENV`, internal-route protection, safe errors, and the dependency, secret, and container scan results
 - [Contributing Guide](CONTRIBUTING.md) — branch naming, commits, reviews, and pull-request expectations
 
@@ -22,6 +24,7 @@ LedgerMesh uses strict service ownership:
 - **Wallet Service** owns customer point balances, deductions, refunds, and Wallet idempotency records.
 - **Rewards Catalog Service** owns reward inventory, reservations, releases, and Catalog idempotency records.
 - **Audit Ledger Service** stores an append-only transaction history.
+- **Identity Service** owns users, single-use sign-in link hashes, server-side sessions and the auth audit trail (LM-052); it is outside the redemption path.
 - **Messaging Library** provides the shared Kafka envelope, publishing, inbox, and outbox infrastructure.
 
 No service directly reads or modifies another service's database.
@@ -43,9 +46,13 @@ LedgerMesh/
 │       └── messaging.yml
 ├── docs/
 │   ├── architecture/
-│   │   └── ADR-001-ledgermesh-architecture-and-correctness.md
+│   │   ├── ADR-001-ledgermesh-architecture-and-correctness.md
+│   │   └── ADR-002-hosted-staging.md
+│   ├── deployment/
+│   │   └── staging.md
 │   └── development.md
 ├── infra/
+│   └── staging/
 ├── libs/
 │   ├── contracts/
 │   └── messaging/
@@ -53,6 +60,7 @@ LedgerMesh/
 │   ├── audit_ledger/
 │   ├── catalog/
 │   ├── coordinator/
+│   ├── identity/
 │   └── wallet/
 ├── tests/
 ├── CONTRIBUTING.md
@@ -110,6 +118,7 @@ A dependency deprecation warning from FastAPI/Starlette's test client may be dis
 | Wallet | `make run-wallet` | 8001 | `http://localhost:8001/health` |
 | Rewards Catalog | `make run-catalog` | 8002 | `http://localhost:8002/health` |
 | Audit Ledger | `make run-ledger` | 8003 | `http://localhost:8003/health` |
+| Identity (sign-in) | `make run-identity` | 8005 | `http://localhost:8005/health` |
 
 For example:
 
@@ -136,7 +145,11 @@ includes its LM-008 listing, reservation, release, and fulfillment API. See
 includes its LM-009 immutable append and transaction timeline API. See
 [the Audit Ledger service guide](services/audit_ledger/README.md). The Coordinator
 includes its LM-010 idempotent creation, durable status, and transition API. See
-[the Coordinator service guide](services/coordinator/README.md). The remaining
+[the Coordinator service guide](services/coordinator/README.md). The Identity
+Service provides LM-052 sign-in by email with single-use links, server-side
+sessions and guest/user/operator roles, without any stored user secret; the
+guest demo needs no sign-in. See [authentication](docs/authentication.md) and
+[the Identity service guide](services/identity/README.md). The remaining
 workflow coordination and observability are added through their assigned issues.
 
 ## Core Development Commands
@@ -157,6 +170,7 @@ uv run pytest services/coordinator/tests -q
 uv run pytest services/wallet/tests -q
 uv run pytest services/catalog/tests -q
 uv run pytest services/audit_ledger/tests -q
+uv run pytest services/identity/tests -q
 ```
 
 ## Messaging Library

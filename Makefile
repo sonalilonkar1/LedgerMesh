@@ -1,4 +1,4 @@
-.PHONY: install format lint test check contracts-check contracts-compat security-scan security-deps security-secrets security-images run-coordinator run-coordinator-saga run-wallet run-wallet-saga run-catalog run-catalog-saga run-ledger run-audit-consumer infra-up infra-status infra-smoke infra-logs infra-down infra-reset db-upgrade db-downgrade db-reset db-test test-2pc test-2pc-integration db-seed db-baseline db-prepared-list db-prepared-clean images-build images-check metrics-invariants metrics-open etcd-smoke etcd-minority-smoke
+.PHONY: install format lint test check contracts-check contracts-compat security-scan security-deps security-secrets security-images run-coordinator run-coordinator-saga run-wallet run-wallet-saga run-catalog run-catalog-saga run-ledger run-audit-consumer run-identity identity-e2e mail-ui infra-up infra-status infra-smoke infra-logs infra-down infra-reset db-upgrade db-downgrade db-reset db-test test-2pc test-2pc-integration db-seed db-baseline db-prepared-list db-prepared-clean images-build images-check staging-images-local staging-local-env staging-local-up staging-local-verify staging-local-logs staging-local-down staging-local-reset staging-provision-dry-run metrics-invariants metrics-open etcd-smoke etcd-minority-smoke k8s-up k8s-smoke k8s-down
 
 COMPOSE_FILE ?= infra/compose.yaml
 COMPOSE := docker compose -f $(COMPOSE_FILE)
@@ -83,6 +83,22 @@ run-audit-consumer:
 	$(REQUIRE_LOCAL)
 	$(LOCAL_ENV) AUDIT_LEDGER_DATABASE_URL=$${AUDIT_LEDGER_DATABASE_URL:-postgresql+psycopg://audit_ledger:ledgermesh_dev@localhost:54324/audit_ledger} \
 	  uv run python -m services.audit_ledger.app.event_worker
+
+# Passwordless sign-in (LM-052). Needs identity-db and mailpit from infra-up.
+run-identity:
+	LEDGERMESH_ENV=$${LEDGERMESH_ENV:-local} \
+	  IDENTITY_DATABASE_URL=$${IDENTITY_DATABASE_URL:-postgresql+psycopg://identity:ledgermesh_dev@localhost:54325/identity} \
+	  IDENTITY_SMTP_HOST=$${IDENTITY_SMTP_HOST:-localhost} \
+	  uv run uvicorn services.identity.app.main:app --reload --port 8005
+
+# End-to-end sign-in through the real service and Mailpit's API.
+identity-e2e:
+	IDENTITY_E2E_BASE_URL=$${IDENTITY_E2E_BASE_URL:-http://localhost:8005} \
+	  MAILPIT_API_URL=$${MAILPIT_API_URL:-http://localhost:8025} \
+	  uv run pytest services/identity/tests/test_mailpit_flow.py -q
+
+mail-ui:
+	@echo "Mailpit inbox: http://localhost:$${MAILPIT_UI_PORT:-8025}"
 
 infra-up:
 	$(COMPOSE) up --build -d --wait
@@ -187,3 +203,59 @@ images-check: images-build
 	  bash infra/scripts/check_image.sh ledgermesh-$$name:$(IMAGE_REVISION) $$name $$port || exit 1; \
 	done
 
+
+# Hosted staging (LM-048). See docs/deployment/staging.md.
+# The staging stack (infra/staging/compose.yaml) runs the published GHCR images.
+# Locally, staging-images-local builds them natively from this checkout and tags
+# them with the GHCR names, and Caddy uses its own local CA (`tls internal`).
+#   cp infra/staging/.env.local.example infra/staging/.env.local
+#   make staging-images-local staging-local-up
+STAGING_PROJECT ?= ledgermesh-staging-local
+STAGING_DATA_DIR ?= $(CURDIR)/artifacts/staging/data
+STAGING_ENV_FILE ?= $(CURDIR)/artifacts/staging/staging.env
+STAGING_LOCAL_SOURCE ?= infra/staging/.env.local
+STAGING_STACK = bash infra/staging/stack.sh --env-file $(STAGING_ENV_FILE) \
+	--data-dir $(STAGING_DATA_DIR) --project-name $(STAGING_PROJECT)
+
+staging-images-local: images-build
+	for name in coordinator wallet catalog audit-ledger; do \
+	  docker tag ledgermesh-$$name:$(IMAGE_REVISION) \
+	    ghcr.io/sonalilonkar1/ledgermesh-$$name:$(IMAGE_REVISION) || exit 1; \
+	done
+
+staging-local-env:
+	bash infra/staging/render-env.sh --source file:$(STAGING_LOCAL_SOURCE) --out $(STAGING_ENV_FILE)
+
+staging-local-up: staging-local-env
+	$(STAGING_STACK) --sha $(IMAGE_REVISION) up
+
+staging-local-verify:
+	$(STAGING_STACK) verify all
+
+staging-local-logs:
+	$(STAGING_STACK) logs --tail 200
+
+staging-local-down:
+	$(STAGING_STACK) down
+
+# Destructive, local only: removes the local staging data directory.
+staging-local-reset: staging-local-down
+	rm -rf $(STAGING_DATA_DIR)
+
+# Prints every gcloud command `provision.sh up` would run, with placeholder
+# billing account and emails; runs nothing.
+staging-provision-dry-run:
+	bash infra/staging/provision.sh up --dry-run \
+	  --billing-account 000000-000000-000000 \
+	  --acme-email ops@example.com --admin-member user:admin@example.com
+# Kubernetes on a local kind cluster named lm041 (LM-041). The kubeconfig goes to
+# /tmp/lm041.kubeconfig, so the default kubectl context is never changed.
+# See infra/k8s/README.md.
+k8s-up:
+	bash infra/k8s/kind-up.sh
+
+k8s-smoke:
+	bash infra/k8s/smoke.sh
+
+k8s-down:
+	bash infra/k8s/kind-down.sh
