@@ -95,3 +95,13 @@ results, early-release tombstones, malformed messages, and restart redelivery.
 `tests/db/test_saga_duplicate_delivery.py` (LM-029) races duplicate Wallet and
 Catalog deliveries against PostgreSQL and scrapes the workers' real metrics
 endpoint to verify duplicate and rejection counter increments.
+
+## Hosted staging checks (LM-048)
+
+`tests/infra/test_staging_*.py` run offline in `make check`. They read
+`infra/staging/compose.yaml` and the Caddyfile (replaying the gateway's routes
+against allowed and forbidden paths), run `provision.sh` and `bootstrap-wif.sh`
+with `--dry-run` and a fake `gcloud`, run `render-env.sh` and `stack.sh` with
+fake `gcloud`, `curl` and `docker`, and scan the staging files for committed
+credentials. The live checks are `infra/staging/stack.sh verify all` against a
+running stack; see `docs/deployment/staging.md`.
