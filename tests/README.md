@@ -60,9 +60,9 @@ win and that the losers leave no trace:
 | Last unit of one reward | Catalog stock | exactly 1 succeeds, stock 0, losers refunded |
 | One reward with enough stock and balance | nothing scarce | all 8 succeed |
 
-The last row is a strict `xfail` in 2PC: the Catalog prepare votes NO when the
-Coordinator-quoted reward version is stale, so only one redemption of a reward
-wins per round (tracked in #108). The Saga passes it.
+The last row used to be a strict `xfail` in 2PC, because the Catalog prepare voted NO when the
+Coordinator-quoted reward version was stale. #108 fixed that: the participant now reloads the
+reward and retries, so both modes pass it.
 
 The Saga tests keep the real Wallet, Catalog and Coordinator handlers and
 databases but replace Kafka with an in-process pump, so each round of messages is

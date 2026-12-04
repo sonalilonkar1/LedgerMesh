@@ -232,7 +232,7 @@ def test_saga_last_unit_race_has_exactly_one_winner(
 def test_saga_same_reward_race_with_enough_stock_and_balance_lets_every_redemption_succeed(
     harness: Harness, service_databases, lm017_report, seed: int
 ):
-    """The Saga counterpart of the 2PC same-reward xfail: here every redemption wins."""
+    """The Saga counterpart of the 2PC same-reward race: here too every redemption wins."""
     set_balance(harness, 1_000)
     set_stock(harness, 10)
 
