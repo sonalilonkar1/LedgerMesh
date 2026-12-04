@@ -107,13 +107,13 @@ bash infra/staging/provision.sh up \
 5. Creates the VM service account `ledgermesh-staging-vm`, with only `roles/logging.logWriter` at project level.
 6. Creates the four secrets `ledgermesh-staging-{coordinator,wallet,catalog,audit-ledger}-db-password`. If a secret has no enabled version, it adds a random 64-hex-character value (`openssl rand -hex 32`), piped straight to Secret Manager and never printed. The VM service account gets `secretAccessor` on each of these four secrets only.
 7. Creates the daily snapshot schedule `ledgermesh-data-daily` (7 days, snapshots kept if the disk is deleted) and the 30 GB `pd-balanced` disk `ledgermesh-data`.
-8. Creates the VM: Shielded VM, the VM service account, the data disk attached with `auto-delete=no`, OS Login on, project SSH keys blocked, `vm-startup.sh` as the startup script, and the metadata `ledgermesh-site-address=<ip-with-dashes>.sslip.io` and `ledgermesh-acme-email`.
+8. Creates the VM: Shielded VM, the VM service account, the data disk attached with `auto-delete=no`, OS Login on, project SSH keys blocked, `vm-startup.sh` as the startup script, `deploy-agent.sh` as the metadata `ledgermesh-deploy-agent`, and the metadata `ledgermesh-site-address=<ip-with-dashes>.sslip.io` and `ledgermesh-acme-email`.
 9. Grants each `--admin-member` IAP tunnelling (only to port 22), `compute.viewer`, OS Login admin on the VM, and `serviceAccountUser` on the VM service account (OS Login requires it for a VM that runs as a service account).
 10. Creates the billing budget `ledgermesh-staging` (default 50 USD a month; `--budget-amount` changes it) with alerts at 50%, 90% and 100%, filtered to this project. Budget alerts are emailed to the billing account's admins. A budget does **not** stop spending.
 
 It prints the staging URL at the end.
 
-**Startup script.** On every boot, `vm-startup.sh` installs Docker Engine and the Compose plugin from Docker's apt repository if they are missing, formats the data disk only if it has no filesystem, mounts it at `/var/lib/ledgermesh` (fstab by UUID), makes `docker.service` require that mount (so containers never start on an empty boot-disk directory), creates the data directories, and enables Docker log rotation. Follow it with:
+**Startup script.** On every boot, `vm-startup.sh` installs Docker Engine and the Compose plugin from Docker's apt repository if they are missing, formats the data disk only if it has no filesystem, mounts it at `/var/lib/ledgermesh` (fstab by UUID), makes `docker.service` require that mount (so containers never start on an empty boot-disk directory), creates the data directories, enables Docker log rotation, rejects metadata-server traffic from containers and from every non-root process, and installs the deploy agent with its sudoers rule ([§12](#12-github-staging-environment)). Follow it with:
 
 ```bash
 gcloud compute ssh ledgermesh-staging --zone us-west1-b --tunnel-through-iap \
@@ -122,7 +122,7 @@ gcloud compute ssh ledgermesh-staging --zone us-west1-b --tunnel-through-iap \
 
 It ends with `ledgermesh-startup: ready: docker …`.
 
-**For LM-049**, run once afterwards: `bash infra/staging/bootstrap-wif.sh` (use `--dry-run` first). See [§12](#12-github-staging-environment).
+**For LM-049**, run once afterwards: `bash infra/staging/bootstrap-wif.sh` (use `--dry-run` first), then re-run the startup script as it prints (or reboot) so the deploy agent's sudoers rule is written. See [§12](#12-github-staging-environment).
 
 ## 4. Deploy and roll back
 
@@ -133,7 +133,7 @@ It ends with `ledgermesh-startup: ready: docker …`.
 | Job | What it does |
 |---|---|
 | **Gate** | `infra/staging/ci/gate.sh`. For a `workflow_run`: the Service images run must have succeeded, been triggered by `core-ci` (`event == workflow_run`) for `main` in this repository, and all four `publish / publish ledgermesh-<image>` jobs must have succeeded. If `core-ci` failed, the publish jobs were skipped but the run still "succeeded": the gate ends green with `deploy=false` and a notice. The commit deployed is the one named in the run's title, `Service images <sha>` (`run-name` in `images.yml`), which is the commit `core-ci` tested and the run built. The run's `head_sha` is not used: for a `workflow_run`-triggered run it is `main`'s tip when the run was queued, so after quick merges it names a newer commit whose images may not exist yet. The commit must also still be `main`'s tip: image runs for consecutive commits run in parallel and can finish in any order, and an older commit's run ends with `deploy=false` and a notice instead of replacing a newer release (the tip's own run deploys it). For a manual run: the run must be on `main`; any published commit on `main` may be deployed, older ones included (recovery). In both cases the commit must be an ancestor of `origin/main` and contain `infra/staging/deploy.sh`, and the four GHCR digests are looked up with `infra/scripts/ghcr_digest.sh`. |
-| **Deploy** | Records a GitHub deployment for the exact SHA (`in_progress`), authenticates to Google Cloud with Workload Identity Federation (no stored key), and runs `infra/staging/ci/remote.sh deploy <sha> --no-promote`: it uploads `infra/staging` exactly as committed at `<sha>` (`git archive`), checks its sha256 on the VM, and runs `sudo bash deploy.sh deploy …` over IAP SSH with OS Login. Then `remote.sh status --expect <sha>`. |
+| **Deploy** | Records a GitHub deployment for the exact SHA (`in_progress`), authenticates to Google Cloud with Workload Identity Federation (no stored key), runs `check-deploy-access.sh` (the deploy identity must be refused every secret, a VM service-account token, `sudo` and the metadata token, §12), then `infra/staging/ci/remote.sh deploy <sha> --no-promote`: over IAP SSH with OS Login it runs `sudo -n /usr/local/sbin/ledgermesh-deploy deploy …`, and the deploy agent checks that `<sha>` is on `main`, downloads `infra/staging` at `<sha>` from GitHub and runs that commit's `deploy.sh`. Nothing is uploaded. Then `remote.sh status --expect <sha>`. |
 | **Hosted smoke** | Calls `.github/workflows/hosted-smoke.yml` (LM-050) with `base_url` = `STAGING_URL` and `expected_revision` = the SHA. |
 | **Promote** | `deploy.sh promote <sha>`: the release becomes last-known-good. Marks the GitHub deployment `success` with the staging URL. |
 | **Restore last known good** | Runs if any job after the gate failed or was cancelled: collects a redacted log bundle (`deploy.sh logs`) as the artifact `staging-deploy-logs-<sha>-<attempt>` (kept 14 days), runs `deploy.sh rollback last-known-good --after-failed <sha>`, shows `status`, and marks the GitHub deployment `failure`. The run stays red. If the failed SHA is itself last-known-good (an idempotent redeploy of the live release that then failed smoke), nothing older is restored: `deploy.sh` logs that and records `smoke_failed_on_last_known_good` in `history.jsonl`, and the deployment's description says the release is still live. Restore an older SHA with the manual rollback if needed. |
@@ -141,7 +141,7 @@ It ends with `ledgermesh-startup: ready: docker …`.
 `deploy.sh deploy` on the VM, step by step:
 
 1. **Images.** Pulls `ghcr.io/sonalilonkar1/ledgermesh-{coordinator,wallet,catalog,audit-ledger}:<sha>`, reads each registry digest, and checks it equals the digest the gate looked up and that the image's `LEDGERMESH_REVISION` is `<sha>`. If any image is missing or wrong it exits **10** before anything changes: the running release keeps running.
-2. **Record.** Copies the uploaded bundle to `releases/<sha>/bundle/`, writes `releases/<sha>/images.env` with the digest-pinned references (`…@sha256:…`), and starts `releases/<sha>/release.json` (`status: deploying`, previous release, actor, run URL, start time).
+2. **Record.** Copies the downloaded bundle to `releases/<sha>/bundle/`, writes `releases/<sha>/images.env` with the digest-pinned references (`…@sha256:…`), and starts `releases/<sha>/release.json` (`status: deploying`, previous release, actor, run URL, start time).
 3. **Bring-up**, with that bundle's `stack.sh up` and the pinned images: render `/etc/ledgermesh/staging.env` from Secret Manager; start Kafka and the databases (`compose up --wait`, bounded by `--wait-timeout`, default 300 s); check `max_prepared_transactions`; run `alembic upgrade head` for each service; run the LM-018 topic bootstrap (`ledgermesh-topics`) before any consumer starts and check the 15 topics; start the APIs and Caddy (`--wait`, bounded); start the four workers; run every check (`verify all`: health through Caddy over HTTPS, ports, prepared transactions, topics, database isolation, workers stable for 20 s).
 4. **Revision.** Every API and worker container must run exactly the recorded image reference with `LEDGERMESH_REVISION=<sha>`.
 5. **Done.** `status: healthy`, `current` points at `<sha>`, `/opt/ledgermesh/staging` links to its bundle. The workflow promotes it after the smoke suite; by hand, `deploy` promotes it immediately unless `--no-promote` is given.
@@ -233,7 +233,7 @@ A release that never became last-known-good (for example one that failed) cannot
 
 ### 4.5 Deploy by hand
 
-From a checkout of `main` with full history, as an admin (§11). The commit's images must be published.
+From any checkout, as an admin (§11; admins' sudo covers the agent too). The commit must be on `main` and its images must be published.
 
 ```bash
 bash infra/staging/ci/remote.sh deploy <sha> --actor <your GitHub login>   # promotes when healthy
@@ -389,7 +389,7 @@ Keep `caddy/` so the certificate is not requested again. `infra/scripts/seed.py`
 
 - The four database passwords live only in Secret Manager. `render-env.sh` reads them at deploy time with the VM's service account and writes `/etc/ledgermesh/staging.env`, mode `0600`, owned by root. It never prints them. The file is never committed, copied into a log bundle, or baked into an image.
 - No container can read the secrets itself: only Caddy is on a Docker network with internet egress, and the startup script installs a `DOCKER-USER` iptables rule that rejects container traffic to the metadata server `169.254.169.254`, so no container can obtain the VM service account's token (`stack.sh verify egress` checks both).
-- Docker passes the passwords to containers as environment variables, so anyone with root or Docker access on the VM can read them: the named admins and, through OS Login admin, the deploy service account used by the GitHub workflows (§12).
+- Docker passes the passwords to containers as environment variables, so anyone with root or Docker access on the VM can read them: the named admins. The deploy service account used by the GitHub workflows has neither: it can only run the deploy agent as root, and the agent deploys only commits on `main` (§12).
 - There is no GHCR token: the packages are public. If they become private, add a secret `ledgermesh-staging-ghcr-read-token` holding a token with only `read:packages`, grant the VM service account access to it, and run `docker login ghcr.io` from it before pulling (see `infra/IMAGES.md`, "Pulling from a staging host").
 
 **Rotate a database password** (for example after it was printed by mistake):
@@ -450,7 +450,45 @@ assertion.repository=='sonalilonkar1/LedgerMesh' && assertion.repository_id=='13
 
 so workflows from forks, pull requests and other branches cannot obtain Google credentials, and neither can a job on `main` that does not run in the `staging` environment (a scheduled job, an `issue_comment` or another `workflow_run` workflow). Every job that needs Google credentials declares `environment: staging`, which puts the `environment` claim into its token; the environment's `main`-only branch rule therefore also gates Google access.
 
-The deploy service account `ledgermesh-deployer` has no Secret Manager role. Its permissions are IAP SSH to port 22 on the VM, OS Login **admin** on the VM, Compute metadata reads, and acting as the VM's service account. OS Login admin means root (sudo) on the VM, and root can use the VM's service account, which can read the four database password secrets. **Treat the deploy credentials, and anyone who can change a workflow on `main` that runs in `staging`, as able to read the staging database passwords.**
+### Deploy identity
+
+The deploy service account `ledgermesh-deployer` is not root on the VM and cannot read a database password. It has exactly:
+
+| Grant | Where | Why |
+| --- | --- | --- |
+| `roles/iam.workloadIdentityUser` | to the GitHub principal set, on the deploy SA | GitHub Actions in `staging` can impersonate it (condition above) |
+| `roles/iap.tunnelResourceAccessor`, condition `destination.port == 22` | project | IAP SSH only |
+| `roles/compute.viewer` | project | `gcloud compute ssh` reads the instance |
+| `roles/compute.osLogin` | the VM only | log in as a normal user, **no sudo** |
+
+It has no Secret Manager role, no `compute.osAdminLogin`, and no role on the VM's service account (`serviceAccountUser` or `serviceAccountTokenCreator`), so it cannot read a secret or mint a token for the VM service account. Re-running `bootstrap-wif.sh` removes the `osAdminLogin` and `serviceAccountUser` grants that earlier versions made.
+
+On the VM, `vm-startup.sh`:
+
+- installs `deploy-agent.sh` (from the instance metadata `ledgermesh-deploy-agent`, which only admins can change) as `/usr/local/sbin/ledgermesh-deploy`, owned by root;
+- writes `/etc/sudoers.d/ledgermesh-deploy`, checked with `visudo`, which lets only the deploy SA's OS Login user (`sa_<unique id>`, from the metadata `ledgermesh-deployer-user` that `bootstrap-wif.sh` sets) run that one program as root, with a reset environment:
+
+  ```text
+  Defaults!/usr/local/sbin/ledgermesh-deploy env_reset, !setenv
+  sa_<unique id> ALL=(root) NOPASSWD: /usr/local/sbin/ledgermesh-deploy
+  ```
+
+- rejects TCP traffic to the metadata server `169.254.169.254` from every process that is not root (`iptables -A OUTPUT … -m owner ! --uid-owner 0 -j REJECT`), so a normal user on the VM cannot obtain the VM service account's token. Containers were already blocked (§10).
+
+The agent accepts only `deploy`, `promote`, `rollback`, `resolve`, `status` and `logs`, each with fixed options whose values must match strict patterns (full SHAs, GitHub logins, `https://github.com/…` run URLs, image digests). It never runs anything the caller uploads:
+
+- `deploy <sha>` asks the GitHub compare API whether `<sha>` is on `main` of `sonalilonkar1/LedgerMesh` (it must be identical to or behind `main`), downloads that commit from GitHub itself, and runs its `infra/staging/deploy.sh`. A commit that is not on `main`, or a GitHub error, is refused before anything changes.
+- Every other command runs `deploy.sh` from the bundle of the release that is running now (`/opt/ledgermesh/staging`, root-owned). Rollbacks can only go to releases recorded on the VM.
+- `logs` writes the redacted log bundle to stdout; it never writes to a path the caller chooses.
+
+So someone who steals the deploy credentials, or changes a `staging` workflow on `main`, can redeploy, promote or roll back commits that are already on `main`, and read redacted logs. They cannot run other commands as root, read `/etc/ledgermesh/staging.env`, read a secret or get the VM service account's token.
+
+**Check it.** `check-deploy-access.sh` tries each of those paths as the deploy identity and fails if any one works: reading each secret, minting a VM service account token, plain `sudo`, any other sudo command, and the metadata-server token on the VM. It also checks that the agent itself runs. An admin can run it by impersonating the deploy SA (needs `roles/iam.serviceAccountTokenCreator` on it for the duration):
+
+```bash
+bash infra/staging/check-deploy-access.sh \
+  --impersonate ledgermesh-deployer@ledgermesh-staging.iam.gserviceaccount.com
+```
 
 How the LM-049 workflows use the environment:
 

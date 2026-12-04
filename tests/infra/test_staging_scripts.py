@@ -427,3 +427,30 @@ def test_startup_formats_the_data_disk_only_when_blkid_finds_nothing(
     assert ("reached-mount" in result.stdout) is ok
     if not ok:
         assert f"exited {blkid_status} (probe message)" in result.stdout
+
+
+# ---- vm-startup.sh: deploy identity limits -------------------------------------------
+
+
+def test_startup_blocks_the_metadata_server_for_every_non_root_process():
+    text = (STAGING / "vm-startup.sh").read_text()
+    rule = "OUTPUT -d 169.254.169.254/32 -p tcp -m owner ! --uid-owner 0 -j REJECT"
+    assert f"HOST_METADATA_RULE=({rule})" in text
+    assert 'iptables -C "${HOST_METADATA_RULE[@]}" || {' in text
+
+
+def test_startup_sudoers_rule_allows_only_the_deploy_agent():
+    text = (STAGING / "vm-startup.sh").read_text()
+    rule = text[text.index("<<SUDOERS\n") + len("<<SUDOERS\n") : text.index("\nSUDOERS\n")]
+    lines = [line for line in rule.splitlines() if line and not line.startswith("#")]
+    assert lines == [
+        "Defaults!$AGENT env_reset, !setenv",
+        "$deployer ALL=(root) NOPASSWD: $AGENT",
+    ]
+    assert 'AGENT="/usr/local/sbin/ledgermesh-deploy"' in text
+    # Only a service-account OS Login name is accepted, the file is checked
+    # with visudo first, and it is removed when no deploy user is configured.
+    assert '"$deployer" =~ ^sa_[0-9]{10,30}$' in text
+    assert 'visudo -cqf "$sudoers_tmp"' in text
+    assert 'install -o root -g root -m 0440 "$sudoers_tmp" "$SUDOERS"' in text
+    assert text.count('rm -f "$SUDOERS"') == 2

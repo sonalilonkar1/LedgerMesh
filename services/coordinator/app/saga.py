@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import time
+from collections.abc import Callable
 from contextlib import suppress
 from dataclasses import dataclass
 from datetime import UTC, datetime
@@ -19,9 +20,13 @@ from ledgermesh_messaging import (
     EventEnvelope,
     OutgoingMessage,
     PermanentError,
+    TransientError,
     enqueue,
+    metrics_on_commit,
+    record_transition,
 )
 from ledgermesh_messaging.schema import outbox
+from ledgermesh_messaging.tracing import tracer, use_trace_context
 from sqlalchemy import Connection, select, update
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
@@ -33,6 +38,7 @@ logger = logging.getLogger(__name__)
 
 POINTS_DEDUCTED = "wallet.points_deducted"
 DEDUCTION_REJECTED = "wallet.deduction_rejected"
+REFUND_REJECTED = "wallet.refund_rejected"
 POINTS_REFUNDED = "wallet.points_refunded"
 INVENTORY_RESERVED = "catalog.inventory_reserved"
 RESERVATION_REJECTED = "catalog.reservation_rejected"
@@ -41,6 +47,7 @@ RELEASE_REJECTED = "catalog.release_rejected"
 RESULT_AGGREGATES = {
     POINTS_DEDUCTED: "wallet",
     DEDUCTION_REJECTED: "wallet",
+    REFUND_REJECTED: "wallet",
     POINTS_REFUNDED: "wallet",
     INVENTORY_RESERVED: "reward",
     RESERVATION_REJECTED: "reward",
@@ -52,7 +59,7 @@ COMMAND_RESULTS = {
     "wallet.deduct_points": {POINTS_DEDUCTED, DEDUCTION_REJECTED},
     "catalog.reserve_inventory": {INVENTORY_RESERVED, RESERVATION_REJECTED},
     "catalog.release_inventory": {INVENTORY_RELEASED, RELEASE_REJECTED},
-    "wallet.refund_points": {POINTS_REFUNDED},
+    "wallet.refund_points": {POINTS_REFUNDED, REFUND_REJECTED},
 }
 
 
@@ -84,7 +91,12 @@ class HttpCatalogQuoteClient:
 
 
 def _audit_event(
-    row, from_status: str | None, to_status: str, reason: str, causation_id: UUID | None
+    row,
+    from_status: str | None,
+    to_status: str,
+    reason: str,
+    causation_id: UUID | None,
+    fencing_token: int | None = None,
 ):
     envelope = EventEnvelope(
         event_type="coordinator.transitioned",
@@ -95,7 +107,7 @@ def _audit_event(
         aggregate_id=str(row.transaction_id),
         aggregate_version=row.version,
         workflow_step=row.workflow_step,
-        fencing_token=row.fencing_token,
+        fencing_token=row.fencing_token if fencing_token is None else fencing_token,
         payload={
             "from_status": from_status,
             "to_status": to_status,
@@ -109,6 +121,17 @@ def _audit_event(
 class CoordinatorSagaMachine:
     """Advance a Saga while holding the redemption row lock."""
 
+    def __init__(self, current_fencing_token: Callable[[], int | None] | None = None) -> None:
+        self.current_fencing_token = current_fencing_token
+
+    def _term(self, row) -> int:
+        if self.current_fencing_token is None:
+            return int(row.fencing_token or 0)
+        token = self.current_fencing_token()
+        if token is None:
+            raise TransientError("Coordinator leadership was lost before issuing Saga command")
+        return token
+
     def start(self, connection: Connection, transaction_id: UUID, quote: RewardQuote):
         row = self._locked(connection, transaction_id)
         if row.coordination_mode != "saga":
@@ -117,6 +140,8 @@ class CoordinatorSagaMachine:
             return []
         if quote.reward_id != row.reward_id or quote.point_cost <= 0:
             raise InvalidSagaResult("Catalog returned an invalid reward quote")
+
+        token = self._term(row)
 
         total_points = quote.point_cost * row.quantity
         command = EventEnvelope(
@@ -127,7 +152,7 @@ class CoordinatorSagaMachine:
             aggregate_type="wallet",
             aggregate_id=row.user_id,
             workflow_step=1,
-            fencing_token=row.fencing_token,
+            fencing_token=token,
             payload={"user_id": row.user_id, "points": total_points},
         )
         updated = self._transition(
@@ -141,7 +166,7 @@ class CoordinatorSagaMachine:
             total_points=total_points,
         )
         requested_audit = _audit_event(
-            row, None, "REQUESTED", "redemption created", causation_id=None
+            row, None, "REQUESTED", "redemption created", causation_id=None, fencing_token=token
         )
         started_audit = _audit_event(
             updated,
@@ -149,6 +174,7 @@ class CoordinatorSagaMachine:
             "DEDUCTING_POINTS",
             "wallet deduction requested",
             command.event_id,
+            fencing_token=token,
         )
         return [requested_audit, started_audit, WALLET_COMMANDS.message(command)]
 
@@ -169,17 +195,30 @@ class CoordinatorSagaMachine:
             return []
 
         self._validate_current_command(connection, row, envelope)
+        token = self._term(row)
 
         if row.status == "DEDUCTING_POINTS":
             if envelope.event_type == POINTS_DEDUCTED:
                 return self._points_deducted(connection, row, envelope)
             if envelope.event_type == DEDUCTION_REJECTED:
                 return self._terminal(
-                    connection, row, envelope, "FAILED", "wallet deduction rejected"
+                    connection,
+                    row,
+                    envelope,
+                    "FAILED",
+                    "wallet deduction rejected",
+                    fencing_token=token,
                 )
         elif row.status == "RESERVING_INVENTORY":
             if envelope.event_type == INVENTORY_RESERVED:
-                return self._terminal(connection, row, envelope, "COMPLETED", "inventory reserved")
+                return self._terminal(
+                    connection,
+                    row,
+                    envelope,
+                    "COMPLETED",
+                    "inventory reserved",
+                    fencing_token=token,
+                )
             if envelope.event_type == RESERVATION_REJECTED:
                 # A definite rejection proves that Catalog did not reserve, so
                 # only the confirmed Wallet deduction needs compensation.
@@ -188,6 +227,7 @@ class CoordinatorSagaMachine:
                     row,
                     "inventory reservation rejected; refund requested",
                     envelope.event_id,
+                    fencing_token=token,
                 )
         elif row.status == "COMPENSATING":
             if envelope.event_type == INVENTORY_RELEASED:
@@ -198,12 +238,35 @@ class CoordinatorSagaMachine:
                     row,
                     "inventory release confirmed; refund requested",
                     envelope.event_id,
+                    fencing_token=token,
                 )
             if envelope.event_type == RELEASE_REJECTED:
-                return self._compensation_rejected(connection, row, envelope)
+                if envelope.payload.get("reason") == "stale_fencing_token":
+                    return self._request_release(
+                        connection,
+                        row,
+                        "stale-term release rejected; retrying under current Coordinator term",
+                        envelope.event_id,
+                        fencing_token=token,
+                    )
+                return self._compensation_rejected(connection, row, envelope, fencing_token=token)
             if envelope.event_type == POINTS_REFUNDED:
                 return self._terminal(
-                    connection, row, envelope, "COMPENSATED", "wallet points refunded"
+                    connection,
+                    row,
+                    envelope,
+                    "COMPENSATED",
+                    "wallet points refunded",
+                    fencing_token=token,
+                )
+            if envelope.event_type == REFUND_REJECTED:
+                # A stale refund is safe to retry under the current leader term.
+                return self._request_refund(
+                    connection,
+                    row,
+                    "stale-term refund rejected; retrying under current Coordinator term",
+                    envelope.event_id,
+                    fencing_token=token,
                 )
 
         raise InvalidSagaResult(
@@ -211,6 +274,7 @@ class CoordinatorSagaMachine:
         )
 
     def _points_deducted(self, connection: Connection, row, result: EventEnvelope):
+        token = self._term(row)
         deducted = self._transition(
             connection, row, "POINTS_DEDUCTED", "wallet deduction confirmed"
         )
@@ -222,7 +286,7 @@ class CoordinatorSagaMachine:
             aggregate_type="reward",
             aggregate_id=row.reward_id,
             workflow_step=3,
-            fencing_token=row.fencing_token,
+            fencing_token=token,
             payload={"reward_id": row.reward_id, "quantity": row.quantity},
         )
         reserving = self._transition(
@@ -239,6 +303,7 @@ class CoordinatorSagaMachine:
                 "POINTS_DEDUCTED",
                 "wallet deduction confirmed",
                 result.event_id,
+                fencing_token=token,
             ),
             _audit_event(
                 reserving,
@@ -246,6 +311,7 @@ class CoordinatorSagaMachine:
                 "RESERVING_INVENTORY",
                 "inventory reservation requested",
                 result.event_id,
+                fencing_token=token,
             ),
             CATALOG_COMMANDS.message(command),
         ]
@@ -270,14 +336,21 @@ class CoordinatorSagaMachine:
             raise InvalidSagaResult("only Saga redemptions can be compensated")
         if row.status in TERMINAL_SAGA_STATES or row.status == "COMPENSATING":
             return []
+        token = self._term(row)
         if row.status == "DEDUCTING_POINTS":
             if reservation_may_exist:
                 raise InvalidSagaResult("inventory cannot exist before the deduction completes")
-            return self._request_refund(connection, row, reason, row.current_command_id)
+            return self._request_refund(
+                connection, row, reason, row.current_command_id, fencing_token=token
+            )
         if row.status == "RESERVING_INVENTORY":
             if reservation_may_exist:
-                return self._request_release(connection, row, reason, row.current_command_id)
-            return self._request_refund(connection, row, reason, row.current_command_id)
+                return self._request_release(
+                    connection, row, reason, row.current_command_id, fencing_token=token
+                )
+            return self._request_refund(
+                connection, row, reason, row.current_command_id, fencing_token=token
+            )
         raise InvalidSagaResult(f"cannot compensate a redemption in {row.status}")
 
     def retry_compensation(
@@ -291,9 +364,10 @@ class CoordinatorSagaMachine:
         This covers a lost result/acknowledgement: participants persist their
         outcome by transaction and operation, so replay returns the same
         applied result (or duplicate) without repeating the business effect.
-        A durable ``release_rejected`` result is not retryable here; Catalog
-        will replay that rejection for this transaction and operation. Such a
-        case remains COMPENSATING for operator investigation.
+        A permanent ``release_rejected`` result is not retryable here; Catalog
+        will replay that rejection for this transaction and operation. A
+        stale-fencing rejection is handled by ``handle_result`` and is
+        automatically reissued under the current Coordinator term.
         """
         row = self._locked(connection, transaction_id)
         if row.coordination_mode != "saga" or row.status != "COMPENSATING":
@@ -308,10 +382,15 @@ class CoordinatorSagaMachine:
         )
         if command is None:
             raise InvalidSagaResult("the pending compensation command is not durable")
+        token = self._term(row)
         if command["event_type"] == "catalog.release_inventory":
-            return self._request_release(connection, row, reason, row.current_command_id)
+            return self._request_release(
+                connection, row, reason, row.current_command_id, fencing_token=token
+            )
         if command["event_type"] == "wallet.refund_points":
-            return self._request_refund(connection, row, reason, row.current_command_id)
+            return self._request_refund(
+                connection, row, reason, row.current_command_id, fencing_token=token
+            )
         raise InvalidSagaResult("the current command is not a compensation")
 
     def _request_refund(
@@ -320,7 +399,10 @@ class CoordinatorSagaMachine:
         row,
         reason: str,
         causation_id: UUID | None,
+        *,
+        fencing_token: int | None = None,
     ):
+        token = self._term(row) if fencing_token is None else fencing_token
         command = EventEnvelope(
             event_type="wallet.refund_points",
             transaction_id=row.transaction_id,
@@ -329,7 +411,7 @@ class CoordinatorSagaMachine:
             aggregate_type="wallet",
             aggregate_id=row.user_id,
             workflow_step=row.workflow_step + 1,
-            fencing_token=row.fencing_token,
+            fencing_token=token,
             payload={"user_id": row.user_id, "points": row.total_points},
         )
         updated = self._transition(
@@ -346,6 +428,7 @@ class CoordinatorSagaMachine:
                 "COMPENSATING",
                 reason,
                 causation_id,
+                fencing_token=token,
             ),
             WALLET_COMMANDS.message(command),
         ]
@@ -356,7 +439,10 @@ class CoordinatorSagaMachine:
         row,
         reason: str,
         causation_id: UUID | None,
+        *,
+        fencing_token: int | None = None,
     ):
+        token = self._term(row) if fencing_token is None else fencing_token
         command = EventEnvelope(
             event_type="catalog.release_inventory",
             transaction_id=row.transaction_id,
@@ -365,7 +451,7 @@ class CoordinatorSagaMachine:
             aggregate_type="reward",
             aggregate_id=row.reward_id,
             workflow_step=row.workflow_step + 1,
-            fencing_token=row.fencing_token,
+            fencing_token=token,
             payload={"reward_id": row.reward_id, "quantity": row.quantity},
         )
         updated = self._transition(
@@ -382,11 +468,19 @@ class CoordinatorSagaMachine:
                 "COMPENSATING",
                 reason,
                 causation_id,
+                fencing_token=token,
             ),
             CATALOG_COMMANDS.message(command),
         ]
 
-    def _compensation_rejected(self, connection: Connection, row, result: EventEnvelope):
+    def _compensation_rejected(
+        self,
+        connection: Connection,
+        row,
+        result: EventEnvelope,
+        *,
+        fencing_token: int | None = None,
+    ):
         reason = f"inventory release rejected: {result.payload.get('reason', 'unknown')}"
         updated = self._transition(
             connection,
@@ -409,6 +503,7 @@ class CoordinatorSagaMachine:
                 "COMPENSATING",
                 reason,
                 result.event_id,
+                fencing_token=fencing_token,
             )
         ]
 
@@ -419,9 +514,20 @@ class CoordinatorSagaMachine:
         result: EventEnvelope,
         status: str,
         reason: str,
+        *,
+        fencing_token: int | None = None,
     ):
         updated = self._transition(connection, row, status, reason, command_id=None)
-        return [_audit_event(updated, row.status, status, reason, result.event_id)]
+        return [
+            _audit_event(
+                updated,
+                row.status,
+                status,
+                reason,
+                result.event_id,
+                fencing_token=fencing_token,
+            )
+        ]
 
     @staticmethod
     def _validate_stable_identity(row, envelope: EventEnvelope) -> None:
@@ -435,6 +541,8 @@ class CoordinatorSagaMachine:
         expected_id = row.user_id if expected_aggregate == "wallet" else row.reward_id
         if envelope.aggregate_type != expected_aggregate or envelope.aggregate_id != expected_id:
             raise InvalidSagaResult("result targets the wrong aggregate")
+        # Older/local fixtures may omit the nullable wire field; that is the
+        # pre-fencing term (0). It must still fail against any newer term.
 
     @staticmethod
     def _validate_current_command(connection: Connection, row, envelope: EventEnvelope) -> None:
@@ -447,6 +555,8 @@ class CoordinatorSagaMachine:
         )
         if command is None:
             raise InvalidSagaResult("the current command is not durable")
+        if (envelope.fencing_token or 0) != (command.get("fencing_token") or 0):
+            raise InvalidSagaResult("result fencing_token does not match the current command")
         expected = COMMAND_RESULTS.get(command["event_type"], set())
         if envelope.event_type not in expected:
             raise InvalidSagaResult("result type does not match the current command")
@@ -457,16 +567,26 @@ class CoordinatorSagaMachine:
             raise InvalidSagaResult("only Saga redemptions can be failed by the Saga worker")
         if row.status != "REQUESTED":
             return []
+        token = self._term(row)
         updated = self._transition(connection, row, "FAILED", reason, command_id=None)
-        requested = _audit_event(row, None, "REQUESTED", "redemption created", causation_id=None)
-        failed = _audit_event(
-            updated,
-            "REQUESTED",
-            "FAILED",
-            reason,
-            causation_id=requested.envelope.event_id,
-        )
-        return [requested, failed]
+        return [
+            _audit_event(
+                row,
+                None,
+                "REQUESTED",
+                "redemption created",
+                causation_id=None,
+                fencing_token=token,
+            ),
+            _audit_event(
+                updated,
+                "REQUESTED",
+                "FAILED",
+                reason,
+                causation_id=None,
+                fencing_token=token,
+            ),
+        ]
 
     @staticmethod
     def _locked(connection: Connection, transaction_id: UUID):
@@ -519,6 +639,12 @@ class CoordinatorSagaMachine:
                 reason=reason,
             )
         )
+        record_transition(
+            mode=row.coordination_mode,
+            from_state=row.status,
+            to_state=to_status,
+            created_at=row.created_at,
+        )
         log_transition(
             transaction_id=row.transaction_id,
             correlation_id=row.correlation_id,
@@ -532,12 +658,20 @@ class CoordinatorSagaMachine:
 
 
 class CoordinatorSagaResultHandler:
-    def __init__(self, machine: CoordinatorSagaMachine) -> None:
+    def __init__(
+        self,
+        machine: CoordinatorSagaMachine,
+        *,
+        is_leader=lambda: True,
+    ) -> None:
         self.machine = machine
+        self.is_leader = is_leader
 
     async def __call__(
         self, session: AsyncSession, envelope: EventEnvelope
     ) -> list[OutgoingMessage]:
+        if not self.is_leader():
+            raise TransientError("Coordinator leadership was lost; result will be retried")
         return await session.run_sync(
             lambda sync: self.machine.handle_result(sync.connection(), envelope)
         )
@@ -554,22 +688,28 @@ class SagaStarter:
         *,
         poll_interval: float = 0.5,
         max_backoff: float = 30.0,
+        is_leader=lambda: True,
     ) -> None:
         self.sessions = sessions
         self.quote_client = quote_client
         self.machine = machine
         self.poll_interval = poll_interval
         self.max_backoff = max_backoff
+        self.is_leader = is_leader
         self._failures: dict[UUID, int] = {}
         self._retry_after: dict[UUID, float] = {}
 
     async def _fail_permanently(self, transaction_id: UUID, reason: str) -> bool:
-        async with self.sessions() as session, session.begin():
-            messages = await session.run_sync(
-                lambda sync: self.machine.fail_start(sync.connection(), transaction_id, reason)
-            )
-            for message in messages:
-                await enqueue(session, message)
+        if not self.is_leader():
+            return False
+        # Transition metrics publish only after session.begin() commits (LM-034).
+        with metrics_on_commit():
+            async with self.sessions() as session, session.begin():
+                messages = await session.run_sync(
+                    lambda sync: self.machine.fail_start(sync.connection(), transaction_id, reason)
+                )
+                for message in messages:
+                    await enqueue(session, message)
         self._failures.pop(transaction_id, None)
         self._retry_after.pop(transaction_id, None)
         return bool(messages)
@@ -591,10 +731,16 @@ class SagaStarter:
         self._retry_after[transaction_id] = time.monotonic() + delay
 
     async def run_once(self) -> int:
+        if not self.is_leader():
+            return 0
         async with self.sessions() as session:
             rows = (
                 await session.execute(
-                    select(redemptions.c.transaction_id, redemptions.c.reward_id)
+                    select(
+                        redemptions.c.transaction_id,
+                        redemptions.c.reward_id,
+                        redemptions.c.trace_context,
+                    )
                     .where(
                         redemptions.c.coordination_mode == "saga",
                         redemptions.c.status == "REQUESTED",
@@ -605,12 +751,39 @@ class SagaStarter:
             ).all()
 
         started = 0
-        for transaction_id, reward_id in rows:
+        for transaction_id, reward_id, trace_context in rows:
+            if not self.is_leader():
+                break
             if time.monotonic() < self._retry_after.get(transaction_id, 0):
                 continue
-            try:
-                quote = await self.quote_client.get_quote(reward_id)
+            # Continue the trace the redemption was requested in (LM-033), so
+            # the API call, the quote and every Saga step are one trace.
+            with (
+                use_trace_context(trace_context),
+                tracer().start_as_current_span(
+                    "saga start",
+                    attributes={
+                        "ledgermesh.transaction_id": str(transaction_id),
+                        "ledgermesh.mode": "saga",
+                    },
+                ),
+            ):
+                started += await self._start_one(transaction_id, reward_id)
+        return started
+
+    async def _start_one(self, transaction_id: UUID, reward_id: str) -> int:
+        """Quote one REQUESTED Saga and enqueue its first command; 1 if started."""
+        if not self.is_leader():
+            return 0
+        try:
+            quote = await self.quote_client.get_quote(reward_id)
+            if not self.is_leader():
+                return 0
+            # Metrics are published only once this transaction commits (LM-034).
+            with metrics_on_commit():
                 async with self.sessions() as session, session.begin():
+                    if not self.is_leader():
+                        return 0
                     messages = await session.run_sync(
                         lambda sync, transaction_id=transaction_id, quote=quote: self.machine.start(
                             sync.connection(), transaction_id, quote
@@ -618,29 +791,25 @@ class SagaStarter:
                     )
                     for message in messages:
                         await enqueue(session, message)
-                started += bool(messages)
-                self._failures.pop(transaction_id, None)
-                self._retry_after.pop(transaction_id, None)
-            except httpx.HTTPStatusError as exc:
-                if exc.response.status_code == 404:
-                    await self._fail_or_back_off(transaction_id, "Catalog reward was not found")
-                    logger.warning(
-                        "failed Saga %s because its reward was not found", transaction_id
-                    )
-                else:
-                    self._back_off(transaction_id)
-                    logger.exception(
-                        "Catalog temporarily rejected quote for Saga %s", transaction_id
-                    )
-            except (InvalidSagaResult, TypeError, ValueError) as exc:
-                await self._fail_or_back_off(
-                    transaction_id, f"Catalog returned an invalid reward quote: {exc}"
-                )
-                logger.warning("failed Saga %s because its quote was invalid", transaction_id)
-            except (httpx.HTTPError, OSError, SQLAlchemyError):
+            self._failures.pop(transaction_id, None)
+            self._retry_after.pop(transaction_id, None)
+            return int(bool(messages))
+        except httpx.HTTPStatusError as exc:
+            if exc.response.status_code == 404:
+                await self._fail_or_back_off(transaction_id, "Catalog reward was not found")
+                logger.warning("failed Saga %s because its reward was not found", transaction_id)
+            else:
                 self._back_off(transaction_id)
-                logger.exception("could not start Saga %s; retry is backed off", transaction_id)
-        return started
+                logger.exception("Catalog temporarily rejected quote for Saga %s", transaction_id)
+        except (InvalidSagaResult, TypeError, ValueError) as exc:
+            await self._fail_or_back_off(
+                transaction_id, f"Catalog returned an invalid reward quote: {exc}"
+            )
+            logger.warning("failed Saga %s because its quote was invalid", transaction_id)
+        except (httpx.HTTPError, OSError, SQLAlchemyError):
+            self._back_off(transaction_id)
+            logger.exception("could not start Saga %s; retry is backed off", transaction_id)
+        return 0
 
     async def run(self, stop: asyncio.Event) -> None:
         while not stop.is_set():

@@ -11,8 +11,15 @@
 #   3. make Docker wait for that mount, so containers can never start on an
 #      empty directory of the boot disk;
 #   4. create the data directories and configure json-file log rotation;
-#   5. stop containers from reaching the GCE metadata server (defence in
-#      depth: only Caddy is on a network with egress, see compose.yaml).
+#   5. stop containers and every non-root process from reaching the GCE
+#      metadata server, so only root can obtain the VM service account's
+#      token (defence in depth: only Caddy is on a network with egress, see
+#      compose.yaml);
+#   6. install the deploy agent (metadata `ledgermesh-deploy-agent`, from
+#      deploy-agent.sh) as /usr/local/sbin/ledgermesh-deploy and let the
+#      deploy service account's OS Login user (metadata
+#      `ledgermesh-deployer-user`, set by bootstrap-wif.sh) run that one
+#      program as root through sudo. Without that metadata the rule is removed.
 #
 # Output goes to the serial console and the journal:
 #   sudo journalctl -u google-startup-scripts.service
@@ -152,5 +159,56 @@ if ! iptables -C "${METADATA_RULE[@]}" 2>/dev/null; then
   iptables -I "${METADATA_RULE[@]}"
 fi
 iptables -C "${METADATA_RULE[@]}" || { log "the metadata block rule is missing"; exit 1; }
+
+# Host processes: only root may talk HTTP to the metadata server. OS Login
+# users (the deploy identity, admins before sudo) cannot read the token of the
+# VM service account. DNS and NTP to the same address are not affected.
+HOST_METADATA_RULE=(OUTPUT -d 169.254.169.254/32 -p tcp -m owner ! --uid-owner 0 -j REJECT)
+if ! iptables -C "${HOST_METADATA_RULE[@]}" 2>/dev/null; then
+  log "blocking non-root access to the metadata server"
+  iptables -I "${HOST_METADATA_RULE[@]}"
+fi
+iptables -C "${HOST_METADATA_RULE[@]}" || { log "the host metadata block rule is missing"; exit 1; }
+
+# ---- 6. deploy agent and its sudoers rule -------------------------------------------
+
+AGENT="/usr/local/sbin/ledgermesh-deploy"
+SUDOERS="/etc/sudoers.d/ledgermesh-deploy"
+metadata() {
+  curl -fsS -H 'Metadata-Flavor: Google' \
+    "http://169.254.169.254/computeMetadata/v1/instance/attributes/$1" 2>/dev/null
+}
+
+agent_tmp="$(mktemp)"
+if metadata ledgermesh-deploy-agent >"$agent_tmp" && [[ -s "$agent_tmp" ]] && bash -n "$agent_tmp"; then
+  install -o root -g root -m 0755 "$agent_tmp" "$AGENT"
+  log "installed $AGENT"
+else
+  log "no valid ledgermesh-deploy-agent metadata; removing $AGENT"
+  rm -f "$AGENT"
+fi
+rm -f "$agent_tmp"
+
+deployer="$(metadata ledgermesh-deployer-user)" || deployer=""
+if [[ -x "$AGENT" && "$deployer" =~ ^sa_[0-9]{10,30}$ ]]; then
+  sudoers_tmp="$(mktemp)"
+  cat >"$sudoers_tmp" <<SUDOERS
+# Managed by vm-startup.sh (LM-048): the deploy identity may run the deploy
+# agent as root, with a clean environment, and nothing else.
+Defaults!$AGENT env_reset, !setenv
+$deployer ALL=(root) NOPASSWD: $AGENT
+SUDOERS
+  if visudo -cqf "$sudoers_tmp"; then
+    install -o root -g root -m 0440 "$sudoers_tmp" "$SUDOERS"
+    log "deploy user $deployer may run $AGENT"
+  else
+    log "generated sudoers rule failed visudo; not installing it"
+    rm -f "$SUDOERS"
+  fi
+  rm -f "$sudoers_tmp"
+else
+  rm -f "$SUDOERS"
+  log "no deploy user configured; $SUDOERS removed"
+fi
 
 log "ready: docker $(docker version --format '{{.Server.Version}}'), $(docker compose version --short), data on $DATA_DIR"

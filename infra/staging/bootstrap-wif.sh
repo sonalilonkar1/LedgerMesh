@@ -13,12 +13,16 @@
 # cannot obtain credentials. The environment's own main-only branch rule then
 # also gates Google access.
 #
-# The deploy service account has no Secret Manager role, and its direct
-# permissions are: IAP SSH to port 22 of the VM, OS Login *admin* on the VM,
-# Compute metadata reads, and acting as the VM's service account (required
-# by OS Login). OS Login admin is root on the VM, and root can use the VM's
-# service account, which reads the database password secrets. Treat these
-# deploy credentials as able to read the staging database passwords.
+# The deploy service account has no Secret Manager role and cannot act as
+# (or mint tokens for) the VM's service account. Its permissions are: IAP
+# SSH to port 22 of the VM, plain OS Login on the VM (no sudo), and Compute
+# metadata reads. On the VM, a sudoers rule installed by vm-startup.sh lets
+# its OS Login user run exactly one program as root: the deploy agent
+# (deploy-agent.sh), which deploys only commits already on main, fetched
+# from GitHub by the agent itself. Non-root users cannot reach the metadata
+# server, so the deploy user cannot obtain the VM service account's token.
+# Re-runs remove the OS Login admin and serviceAccountUser grants that
+# earlier versions of this script made.
 #
 # Run provision.sh up first; the VM and its service account must exist.
 # Prints the values for the GitHub `staging` environment variables.
@@ -52,6 +56,7 @@ SSH_CONDITION="expression=destination.port == 22,title=$SSH_CONDITION_TITLE,desc
 APIS=(iam.googleapis.com iamcredentials.googleapis.com sts.googleapis.com
   iap.googleapis.com compute.googleapis.com oslogin.googleapis.com)
 DRY_RUN_PROJECT_NUMBER="123456789012"
+DRY_RUN_DEPLOYER_ID="100000000000000000001"
 
 die() {
   echo "bootstrap-wif: $*" >&2
@@ -59,7 +64,7 @@ die() {
 }
 
 usage() {
-  sed -n '2,24p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'
+  sed -n '2,28p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'
 }
 
 COMMAND="up"
@@ -159,6 +164,31 @@ remove_project_binding() {
   fi
 }
 
+# has_binding <member> <role> <gcloud get-iam-policy args…>: is <member>
+# bound to <role> (unconditionally) on that resource? A dry run assumes not.
+has_binding() {
+  local member="$1" role="$2" policy
+  shift 2
+  if [[ "$DRY_RUN" == 1 ]]; then
+    echo "# check: $(quote "${G[@]}" "$@" --flatten "bindings[].members")"
+    return 1
+  fi
+  policy="$("${G[@]}" "$@" --flatten "bindings[].members" \
+    --format "value(bindings.role,bindings.members,bindings.condition.title)")" \
+    || die "could not read the IAM policy: $(quote "$@")"
+  awk -F '\t' -v r="$role" -v m="$member" \
+    '$1 == r && $2 == m { found = 1 } END { exit !found }' <<<"$policy"
+}
+
+deployer_unique_id() {
+  if [[ "$DRY_RUN" == 1 ]]; then
+    echo "# query: $(quote "${G[@]}" iam service-accounts describe "$DEPLOY_SA" --format 'value(uniqueId)')" >&2
+    echo "$DRY_RUN_DEPLOYER_ID"
+    return 0
+  fi
+  "${G[@]}" iam service-accounts describe "$DEPLOY_SA" --format 'value(uniqueId)'
+}
+
 project_number() {
   if [[ "$DRY_RUN" == 1 ]]; then
     echo "# query: $(quote gcloud projects describe "$PROJECT" --format 'value(projectNumber)')" >&2
@@ -211,14 +241,37 @@ up() {
   run_iam "${G[@]}" iam service-accounts add-iam-policy-binding "$DEPLOY_SA" \
     --member "$principal" --role roles/iam.workloadIdentityUser
   run_iam "${G[@]}" compute instances add-iam-policy-binding "$VM" --zone "$ZONE" \
-    --member "serviceAccount:$DEPLOY_SA" --role roles/compute.osAdminLogin
+    --member "serviceAccount:$DEPLOY_SA" --role roles/compute.osLogin
   run_iam "${G[@]}" projects add-iam-policy-binding "$PROJECT" \
     --member "serviceAccount:$DEPLOY_SA" --role roles/iap.tunnelResourceAccessor \
     --condition "$SSH_CONDITION"
   run_iam "${G[@]}" projects add-iam-policy-binding "$PROJECT" \
     --member "serviceAccount:$DEPLOY_SA" --role roles/compute.viewer --condition None
-  run_iam "${G[@]}" iam service-accounts add-iam-policy-binding "$VM_SA" \
-    --member "serviceAccount:$DEPLOY_SA" --role roles/iam.serviceAccountUser
+  # Grants made by earlier versions of this script: root on the VM, and
+  # acting as the VM service account.
+  if has_binding "serviceAccount:$DEPLOY_SA" roles/compute.osAdminLogin \
+    compute instances get-iam-policy "$VM" --zone "$ZONE"; then
+    run_iam "${G[@]}" compute instances remove-iam-policy-binding "$VM" --zone "$ZONE" \
+      --member "serviceAccount:$DEPLOY_SA" --role roles/compute.osAdminLogin
+  fi
+  if has_binding "serviceAccount:$DEPLOY_SA" roles/iam.serviceAccountUser \
+    iam service-accounts get-iam-policy "$VM_SA"; then
+    run_iam "${G[@]}" iam service-accounts remove-iam-policy-binding "$VM_SA" \
+      --member "serviceAccount:$DEPLOY_SA" --role roles/iam.serviceAccountUser
+  fi
+
+  # Tell the VM which OS Login user may run the deploy agent (vm-startup.sh).
+  local deploy_user
+  deploy_user="sa_$(deployer_unique_id)"
+  [[ "$deploy_user" =~ ^sa_[0-9]{10,30}$ ]] || die "could not read the unique id of $DEPLOY_SA"
+  run "${G[@]}" compute instances add-metadata "$VM" --zone "$ZONE" \
+    --metadata "ledgermesh-deployer-user=$deploy_user"
+
+  echo
+  echo "The sudoers rule for $deploy_user is written by the startup script at the next"
+  echo "boot. To apply it now:"
+  echo "  gcloud compute ssh $VM --project $PROJECT --zone $ZONE --tunnel-through-iap \\"
+  echo "    --command 'sudo google_metadata_script_runner startup'"
 
   echo
   [[ "$DRY_RUN" == 1 ]] && echo "Dry run: nothing was changed. $DRY_RUN_PROJECT_NUMBER is a placeholder project number."

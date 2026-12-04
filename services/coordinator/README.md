@@ -21,7 +21,9 @@ State changes are deliberately not exposed through HTTP. Only Coordinator
 workflow code can call the repository transition operation. This prevents an
 untrusted client from walking a transaction through valid-looking states and
 reporting success without the corresponding Wallet and Catalog effects. The
-internal history endpoint is read-only.
+internal history endpoint is read-only and, like every `/internal` route, answers
+`404` unless `LEDGERMESH_ENV` is `local` or `test` or the request carries the
+operator token (LM-042, [security guide](../../docs/security.md)).
 
 ## State validation
 
@@ -54,6 +56,12 @@ Saga redemptions after reading the authoritative Catalog quote, consumes Wallet
 and Catalog result events, and publishes the Coordinator outbox. A state only
 advances when the result acknowledges `current_command_id` and matches the
 stored correlation ID, workflow step and aggregate.
+
+When `COORDINATOR_LEADERSHIP_ENABLED=true`, the Coordinator API starts these
+loops using its own etcd lease, and only while it is leader. Do not also start
+`make run-coordinator-saga` in that mode; the standalone worker must not compete
+for the API's lease. The standalone target remains available for local runs
+where leadership is disabled.
 
 Late deliveries are normal under at-least-once messaging. Results for an
 earlier workflow step, duplicates with a new event ID after the state has
@@ -139,7 +147,9 @@ curl -X POST \
 ```
 
 The manual execution endpoint is available only when `LEDGERMESH_ENV` is
-explicitly `local` or `test`; hosted/public deployments return `404`. The
+explicitly `local` or `test`; hosted/public deployments return `404` unless the
+request carries the operator token (`X-LedgerMesh-Operator-Token`, see
+[the security guide](../../docs/security.md)). The
 recovery worker introduced by LM-016 starts and resumes durable transactions
 without exposing this control endpoint publicly.
 
@@ -182,6 +192,9 @@ make infra-up
 uv run pytest tests/db/test_two_phase_commit_workflow.py -q
 ```
 
+Coordinator leadership terms and participant fencing are described in
+[`docs/fencing.md`](../../docs/fencing.md).
+
 ## 2PC crash recovery (LM-016)
 
 The Coordinator runs a bounded recovery scan immediately after startup and at
@@ -216,8 +229,10 @@ curl -X POST http://localhost:8000/internal/v1/2pc/recovery/run
 ```
 
 Hosted, staging, and production configurations return `404` for both operator
-routes. The periodic recovery worker calls the recovery service directly and
-does not depend on either HTTP endpoint.
+routes unless the request carries the operator token from
+`LEDGERMESH_OPERATOR_TOKEN` ([security guide](../../docs/security.md)). The
+periodic recovery worker calls the recovery service directly and does not
+depend on either HTTP endpoint.
 
 | Variable | Default in Compose | Purpose |
 |---|---:|---|

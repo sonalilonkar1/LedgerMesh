@@ -16,11 +16,17 @@ class FakeParticipantRepository:
     def __init__(self) -> None:
         self.records: dict[UUID, ParticipantRecord] = {}
         self.requests: dict[UUID, tuple[UUID, str, int]] = {}
+        self.fencing_tokens: list[int] = []
 
     def prepare(
-        self, transaction_id: UUID, correlation_id: UUID, user_id: str, points: int
+        self,
+        transaction_id: UUID,
+        correlation_id: UUID,
+        user_id: str,
+        points: int,
+        fencing_token: int,
     ) -> ParticipantRecord:
-        request = (correlation_id, user_id, points)
+        request = (correlation_id, user_id, points, fencing_token)
         if transaction_id in self.records:
             if transaction_id in self.requests and self.requests[transaction_id] != request:
                 raise ParticipantConflict("Different prepare request.", transaction_id)
@@ -31,7 +37,8 @@ class FakeParticipantRepository:
         )
         return self.records[transaction_id]
 
-    def commit(self, transaction_id: UUID) -> ParticipantRecord:
+    def commit(self, transaction_id: UUID, fencing_token: int = 0) -> ParticipantRecord:
+        self.fencing_tokens.append(fencing_token)
         record = self.get(transaction_id)
         if record.state == "ABORTED":
             raise ParticipantConflict("Already aborted.", transaction_id)
@@ -40,7 +47,8 @@ class FakeParticipantRepository:
         )
         return self.records[transaction_id]
 
-    def abort(self, transaction_id: UUID) -> ParticipantRecord:
+    def abort(self, transaction_id: UUID, fencing_token: int = 0) -> ParticipantRecord:
+        self.fencing_tokens.append(fencing_token)
         record = self.records.get(transaction_id)
         if record is not None and record.state == "COMMITTED":
             raise ParticipantConflict("Already committed.", transaction_id)
@@ -68,7 +76,18 @@ def payload(*, correlation_id: UUID | None = None, user_id: str = "user-1", poin
         "correlation_id": str(correlation_id or uuid4()),
         "user_id": user_id,
         "points": points,
+        "fencing_token": 0,
     }
+
+
+def test_legacy_prepare_request_without_fencing_token_defaults_to_zero() -> None:
+    client, repository = client_and_repository()
+    request = payload()
+    request.pop("fencing_token")
+
+    response = client.post(f"/v1/transactions/{uuid4()}/prepare", json=request)
+
+    assert response.status_code == 200
 
 
 def test_prepare_and_status_return_participant_state() -> None:
@@ -86,17 +105,19 @@ def test_prepare_and_status_return_participant_state() -> None:
 
 
 def test_prepare_retry_and_final_decisions_are_idempotent() -> None:
-    client, _ = client_and_repository()
+    client, repository = client_and_repository()
     transaction_id = uuid4()
     request = payload()
 
     first = client.post(f"/v1/transactions/{transaction_id}/prepare", json=request)
     second = client.post(f"/v1/transactions/{transaction_id}/prepare", json=request)
-    committed = client.post(f"/v1/transactions/{transaction_id}/commit")
-    repeated = client.post(f"/v1/transactions/{transaction_id}/commit")
+    headers = {"X-Fencing-Token": "17"}
+    committed = client.post(f"/v1/transactions/{transaction_id}/commit", headers=headers)
+    repeated = client.post(f"/v1/transactions/{transaction_id}/commit", headers=headers)
 
     assert first.json() == second.json()
     assert committed.json()["state"] == repeated.json()["state"] == "COMMITTED"
+    assert repository.fencing_tokens == [17, 17]
 
 
 def test_unknown_commit_is_404_and_unknown_abort_creates_tombstone() -> None:

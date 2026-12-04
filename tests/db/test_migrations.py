@@ -15,6 +15,7 @@ from sqlalchemy.exc import IntegrityError
 from services.audit_ledger.app.db import schema as audit_ledger
 from services.catalog.app.db import schema as catalog
 from services.coordinator.app.db import schema as coordinator
+from services.identity.app.db import schema as identity
 from services.wallet.app.db import schema as wallet
 
 from .conftest import SERVICES, downgrade, upgrade
@@ -26,6 +27,7 @@ SCHEMAS = {
     "wallet": wallet,
     "catalog": catalog,
     "audit_ledger": audit_ledger,
+    "identity": identity,
 }
 EXPECTED_TABLES = {
     "coordinator": {"redemptions", "redemption_transitions", "inbox", "outbox"},
@@ -33,6 +35,8 @@ EXPECTED_TABLES = {
         "wallets",
         "wallet_operations",
         "participant_transactions",
+        "participant_fencing_state",
+        "fencing_rejections",
         "deduction_rejections",
         "inbox",
         "outbox",
@@ -41,11 +45,14 @@ EXPECTED_TABLES = {
         "rewards",
         "reservations",
         "participant_transactions",
+        "participant_fencing_state",
+        "fencing_rejections",
         "catalog_saga_outcomes",
         "inbox",
         "outbox",
     },
     "audit_ledger": {"audit_events", "inbox", "aggregate_versions"},
+    "identity": {"users", "login_tokens", "sessions", "rate_limit_counters", "auth_events"},
 }
 
 
@@ -99,7 +106,15 @@ def test_downgrade_removes_everything_and_upgrade_runs_again(service, database_u
 
 def test_services_do_not_share_tables_except_the_messaging_ones():
     # No service owns another service's business tables (ADR-001 section 2).
-    shared = {"inbox", "outbox", "participant_transactions"}
+    # These identically named tables live in each service's own database; the
+    # common names do not imply cross-service ownership or shared storage.
+    shared = {
+        "inbox",
+        "outbox",
+        "participant_transactions",
+        "participant_fencing_state",
+        "fencing_rejections",
+    }
     business = {service: names - shared for service, names in EXPECTED_TABLES.items()}
     for service, owned in business.items():
         for other, other_owned in business.items():

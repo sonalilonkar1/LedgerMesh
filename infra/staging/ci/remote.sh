@@ -1,26 +1,27 @@
 #!/usr/bin/env bash
-# Run deploy.sh on the staging VM over IAP SSH (LM-049).
+# Run the staging deploy agent on the VM over IAP SSH (LM-049).
 #
 #   remote.sh [--project <id>] [--zone <zone>] [--vm <name>] <command> [args]
 #
-# Commands (each runs `sudo bash deploy.sh <command> …` on the VM)
+# Commands (each runs `sudo -n /usr/local/sbin/ledgermesh-deploy <command> …`
+# on the VM; see infra/staging/deploy-agent.sh)
 #   deploy <sha> [--actor <login>] [--run-url <url>] [--digests <list>] [--no-promote]
-#       Uploads infra/staging exactly as committed at <sha> (git archive), so
-#       the VM runs that commit's Compose file, Caddyfile and scripts.
+#       The agent checks that <sha> is on main, downloads it from GitHub
+#       itself and runs that commit's deploy.sh.
 #   promote <sha>
 #   rollback <previous|last-known-good|sha> [--after-failed <sha>]
 #   resolve <previous|last-known-good|sha>
 #   status [--expect <sha>]
 #   logs <local-out.tgz> [--sha <sha>]
-#       Writes the redacted log bundle on the VM and copies it here.
+#       The agent writes the redacted log bundle to stdout; it is saved here.
 #   fixtures <run_id>
 #       Create the hosted smoke suite's rows for one run (LM-050) in the
 #       running release; run_id is 6-40 lowercase letters and digits.
 #
-# Every command except deploy uploads the deploy tooling (infra/staging) of
-# the checked-out commit (HEAD), which is main in the workflows. The upload is
-# checked with sha256 on the VM before anything runs. The exit status is
-# deploy.sh's (see its header): 10, 20, 21 and 22 mean different things.
+# Nothing is uploaded: the deploy identity is a normal OS Login user whose
+# only sudo right is the deploy agent (docs/deployment/staging.md §12). The
+# exit status is deploy.sh's (see its header): 10, 20, 21 and 22 mean
+# different things; 2 means the agent refused the arguments.
 #
 # Defaults come from GCP_PROJECT_ID, GCP_ZONE and STAGING_VM_NAME. Google
 # credentials come from the environment (google-github-actions/auth in the
@@ -28,7 +29,6 @@
 # with OS Login; the key gcloud creates for it expires after an hour.
 set -euo pipefail
 
-ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../../.." && pwd)"
 PROJECT="${GCP_PROJECT_ID:-ledgermesh-staging}"
 ZONE="${GCP_ZONE:-us-west1-b}"
 VM="${STAGING_VM_NAME:-ledgermesh-staging}"
@@ -40,7 +40,7 @@ die() {
 }
 
 usage() {
-  sed -n '2,28p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'
+  sed -n '2,29p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'
 }
 
 ARGS=()
@@ -104,40 +104,11 @@ quote() {
   echo "${out% }"
 }
 
-WORK="$(mktemp -d)"
-trap 'rm -rf "$WORK"' EXIT
-NONCE="$(date -u +%Y%m%d%H%M%S)-$$"
-REMOTE_BUNDLE="ledgermesh-bundle-$NONCE.tgz"
+AGENT="/usr/local/sbin/ledgermesh-deploy"
 
-upload_bundle() {
-  # upload_bundle <git revision>: infra/staging as committed at that revision,
-  # plus .bundle-revision naming that commit (deploy.sh checks it).
-  local revision commit
-  revision="$1"
-  commit="$(git -C "$ROOT" rev-parse --verify "$revision^{commit}")" || die "unknown revision $revision"
-  mkdir -p "$WORK/bundle"
-  git -C "$ROOT" archive --format=tar "$commit:infra/staging" | tar -xf - -C "$WORK/bundle" \
-    || die "could not archive infra/staging at $commit"
-  echo "$commit" >"$WORK/bundle/.bundle-revision"
-  COPYFILE_DISABLE=1 tar -czf "$WORK/bundle.tgz" -C "$WORK/bundle" . || die "could not pack the bundle"
-  BUNDLE_SUM="$(cd "$WORK" && { sha256sum bundle.tgz 2>/dev/null || shasum -a 256 bundle.tgz; } | awk '{ print $1 }')"
-  [[ "$BUNDLE_SUM" =~ ^[0-9a-f]{64}$ ]] || die "could not checksum the bundle"
-  gcloud compute scp "${GCLOUD_SSH_FLAGS[@]}" "$WORK/bundle.tgz" "$VM:$REMOTE_BUNDLE"
-}
-
-run_remote() {
-  # run_remote <deploy.sh args…>: check, unpack and run the uploaded bundle.
-  local script
-  script="set -euo pipefail
-f=\"\$HOME/$REMOTE_BUNDLE\"
-echo \"$BUNDLE_SUM  \$f\" | sha256sum --check --quiet
-d=\"\$(mktemp -d)\"
-trap 'rm -rf \"\$d\" \"\$f\"' EXIT
-tar -xzf \"\$f\" -C \"\$d\"
-status=0
-sudo bash \"\$d/deploy.sh\" $(quote "$@") || status=\$?
-exit \$status"
-  gcloud compute ssh "$VM" "${GCLOUD_SSH_FLAGS[@]}" --command "bash -c $(printf '%q' "$script")"
+# run_agent <agent args…>: one SSH session that runs only the agent.
+run_agent() {
+  gcloud compute ssh "$VM" "${GCLOUD_SSH_FLAGS[@]}" --command "sudo -n $AGENT $(quote "$@")"
 }
 
 case "$COMMAND" in
@@ -145,20 +116,16 @@ case "$COMMAND" in
     check_args
     sha="${REST[0]:-}"
     [[ "$sha" =~ $SHA_RE ]] || die "deploy needs a full commit SHA"
-    git -C "$ROOT" cat-file -e "$sha^{commit}" || die "$sha is not in this checkout (fetch full history)"
-    upload_bundle "$sha"
-    run_remote deploy "${REST[@]}"
+    run_agent deploy "${REST[@]}"
     ;;
   promote | rollback | resolve | status)
     check_args
-    upload_bundle HEAD
-    run_remote "$COMMAND" ${REST[@]+"${REST[@]}"}
+    run_agent "$COMMAND" ${REST[@]+"${REST[@]}"}
     ;;
   fixtures)
     [[ ${#REST[@]} -eq 1 && "${REST[0]}" =~ ^[a-z0-9]{6,40}$ ]] \
       || die "fixtures needs exactly one run id of 6-40 lowercase letters and digits"
-    upload_bundle HEAD
-    run_remote fixtures "${REST[0]}"
+    run_agent fixtures "${REST[0]}"
     ;;
   logs)
     out="${REST[0]:-}"
@@ -169,18 +136,14 @@ case "$COMMAND" in
       REST=()
     fi
     check_args
-    upload_bundle HEAD
-    remote_out="ledgermesh-logs-$NONCE.tgz"
-    # deploy.sh runs as root; --owner hands the bundle to the SSH user.
-    gcloud compute ssh "$VM" "${GCLOUD_SSH_FLAGS[@]}" --command "bash -c $(printf '%q' "set -euo pipefail
-f=\"\$HOME/$REMOTE_BUNDLE\"
-echo \"$BUNDLE_SUM  \$f\" | sha256sum --check --quiet
-d=\"\$(mktemp -d)\"
-trap 'rm -rf \"\$d\" \"\$f\"' EXIT
-tar -xzf \"\$f\" -C \"\$d\"
-sudo bash \"\$d/deploy.sh\" logs \"\$HOME/$remote_out\" --owner \"\$(id -u):\$(id -g)\" $(quote ${REST[@]+"${REST[@]}"})")"
-    gcloud compute scp "${GCLOUD_SSH_FLAGS[@]}" "$VM:$remote_out" "$out"
-    gcloud compute ssh "$VM" "${GCLOUD_SSH_FLAGS[@]}" --command "rm -f \"\$HOME/$remote_out\""
+    tmp="$out.partial"
+    status=0
+    run_agent logs ${REST[@]+"${REST[@]}"} >"$tmp" || status=$?
+    if [[ "$status" != 0 ]] || ! gzip -t "$tmp" 2>/dev/null; then
+      rm -f "$tmp"
+      die "the agent did not return a log bundle (exit $status)"
+    fi
+    mv "$tmp" "$out"
     echo "remote: wrote $out"
     ;;
   *) usage >&2; die "unknown command: $COMMAND" ;;

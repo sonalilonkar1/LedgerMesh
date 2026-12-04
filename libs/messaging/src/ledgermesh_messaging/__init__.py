@@ -12,7 +12,18 @@ from .logs import (
     log_context,
     log_fault_injected,
 )
-from .metrics import MetricsServer, render_metrics, start_metrics_server
+from .metrics import (
+    MetricsMiddleware,
+    MetricsServer,
+    metrics_on_commit,
+    record_inbox_duplicate,
+    record_invariant_violations,
+    record_prepared_hold,
+    record_saga_rejection,
+    record_transition,
+    render_metrics,
+    start_metrics_server,
+)
 from .outbox import OutgoingMessage, enqueue
 from .publisher import BatchResult, OutboxPublisher
 from .retry import (
@@ -61,6 +72,16 @@ from .workflow import (
     in_workflow_order,
     matching_workflow_step,
 )
+from .tracing import (
+    configure_tracing,
+    current_trace_context,
+    instrument_fastapi,
+    instrument_httpx,
+    record_transition_on_span,
+    trace_engine,
+    trace_headers,
+    use_trace_context,
+)
 
 __all__ = [
     "ALL_TOPICS",
@@ -84,6 +105,7 @@ __all__ = [
     "Handler",
     "InboxConsumer",
     "KeyBy",
+    "MetricsMiddleware",
     "MissingCausationError",
     "MissingVersionError",
     "MissingWorkflowStepError",
@@ -107,10 +129,12 @@ __all__ = [
     "check_expected_step",
     "check_participant_step",
     "configure_logging",
+    "configure_tracing",
     "consumer_groups",
     "create_consumer",
     "create_producer",
     "create_retry_consumer",
+    "current_trace_context",
     "dead_letter_topic",
     "enqueue",
     "ensure_topics",
@@ -119,16 +143,28 @@ __all__ = [
     "in_version_order",
     "in_workflow_order",
     "inbox",
+    "instrument_fastapi",
+    "instrument_httpx",
     "is_root",
     "log_context",
     "log_fault_injected",
     "matching_workflow_step",
     "metadata",
+    "metrics_on_commit",
     "outbox",
     "process_once",
+    "record_inbox_duplicate",
+    "record_invariant_violations",
+    "record_prepared_hold",
+    "record_saga_rejection",
+    "record_transition",
+    "record_transition_on_span",
+    "render_metrics",
     "require_causation",
     "retry_topic",
-    "render_metrics",
     "start_metrics_server",
+    "trace_engine",
+    "trace_headers",
+    "use_trace_context",
     "workflow_steps",
 ]
