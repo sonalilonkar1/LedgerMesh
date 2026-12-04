@@ -181,3 +181,11 @@ def test_core_ci_runs_for_these_workflows():
     for name in ("deploy-staging.yml", "rollback-staging.yml"):
         assert f".github/workflows/{name}" in paths
     assert "infra/staging/**" in paths
+
+
+def test_deploy_proves_the_deploy_identity_cannot_read_secrets_before_deploying():
+    jobs = yaml.safe_load(DEPLOY.read_text())["jobs"]
+    runs = [step.get("run", "") for step in jobs["deploy"]["steps"]]
+    check = next(i for i, run in enumerate(runs) if "check-deploy-access.sh" in run)
+    deploy = next(i for i, run in enumerate(runs) if "remote.sh deploy" in run)
+    assert check < deploy
