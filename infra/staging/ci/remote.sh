@@ -14,6 +14,9 @@
 #   status [--expect <sha>]
 #   logs <local-out.tgz> [--sha <sha>]
 #       The agent writes the redacted log bundle to stdout; it is saved here.
+#   fixtures <run_id>
+#       Create the hosted smoke suite's rows for one run (LM-050) in the
+#       running release; run_id is 6-40 lowercase letters and digits.
 #
 # Nothing is uploaded: the deploy identity is a normal OS Login user whose
 # only sudo right is the deploy agent (docs/deployment/staging.md §12). The
@@ -37,7 +40,7 @@ die() {
 }
 
 usage() {
-  sed -n '2,26p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'
+  sed -n '2,29p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'
 }
 
 ARGS=()
@@ -118,6 +121,11 @@ case "$COMMAND" in
   promote | rollback | resolve | status)
     check_args
     run_agent "$COMMAND" ${REST[@]+"${REST[@]}"}
+    ;;
+  fixtures)
+    [[ ${#REST[@]} -eq 1 && "${REST[0]}" =~ ^[a-z0-9]{6,40}$ ]] \
+      || die "fixtures needs exactly one run id of 6-40 lowercase letters and digits"
+    run_agent fixtures "${REST[0]}"
     ;;
   logs)
     out="${REST[0]:-}"
