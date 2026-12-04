@@ -14,6 +14,9 @@ The messaging library's test-only environment remains separate at
 The same `infra/Dockerfile.service` also builds the production images that CI
 publishes to GHCR. See [Service images (LM-047)](IMAGES.md).
 
+To run the whole system, including the Saga workers and the audit consumer, on
+Kubernetes (a local kind cluster), see [Kubernetes deployment (LM-041)](k8s/README.md).
+
 ## Start the stack
 
 From the repository root:
@@ -72,7 +75,7 @@ Applications inside the Compose network connect to Kafka at `kafka:19092`. Progr
 | Catalog | `localhost:54323` | `catalog` | `catalog` |
 | Audit Ledger | `localhost:54324` | `audit_ledger` | `audit_ledger` |
 
-The local-development password defaults to `ledgermesh_dev`. These credentials are intentionally limited to the local Compose environment and must not be reused in a deployed environment.
+The local-development password defaults to `ledgermesh_dev`. These credentials are intentionally limited to the local Compose environment and must not be reused in a deployed environment. Compose therefore sets `LEDGERMESH_ENV=local` on every app service: outside `local`/`test` the services refuse this password, and a deployment (`LEDGERMESH_ENV=staging`, ...) refuses to start with it. See [the security guide](../docs/security.md).
 
 All PostgreSQL instances start with `max_prepared_transactions=100`, enabling the prepared transactions required by the 2PC implementation.
 
@@ -174,6 +177,14 @@ WALLET_PORT=18001 make infra-smoke
 ```
 
 After changing `max_prepared_transactions` or database initialization settings, use `make infra-reset` so PostgreSQL starts with fresh local volumes.
+
+## Coordinator leadership (LM-038)
+
+Compose includes three etcd members with separate persistent volumes. Verify
+quorum and the three-member membership with `make etcd-smoke`. The Coordinator
+uses a renewable lease and verifies ownership with a linearizable etcd read
+before accepting each new redemption. See [`docs/leadership.md`](../docs/leadership.md)
+for failure testing, metrics, configuration, and the local-only security boundary.
 
 ## Two-machine verification
 

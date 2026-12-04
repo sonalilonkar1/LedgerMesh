@@ -4,14 +4,14 @@ from __future__ import annotations
 
 import logging
 import os
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from contextlib import contextmanager
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Protocol
 from uuid import UUID
 
 import httpx
-from ledgermesh_messaging import CORRELATION_HEADER, log_context
+from ledgermesh_messaging import CORRELATION_HEADER, log_context, trace_engine
 from ledgermesh_messaging.logs import current_context
 from sqlalchemy import Engine, create_engine
 
@@ -47,9 +47,9 @@ class RewardQuote:
 class WalletParticipant(Protocol):
     def prepare(self, record: WorkflowRecord) -> ParticipantVote: ...
 
-    def commit(self, transaction_id: UUID) -> None: ...
+    def commit(self, transaction_id: UUID, fencing_token: int = 0) -> None: ...
 
-    def abort(self, transaction_id: UUID) -> None: ...
+    def abort(self, transaction_id: UUID, fencing_token: int = 0) -> None: ...
 
 
 class CatalogParticipant(Protocol):
@@ -57,13 +57,17 @@ class CatalogParticipant(Protocol):
 
     def prepare(self, record: WorkflowRecord) -> ParticipantVote: ...
 
-    def commit(self, transaction_id: UUID) -> None: ...
+    def commit(self, transaction_id: UUID, fencing_token: int = 0) -> None: ...
 
-    def abort(self, transaction_id: UUID) -> None: ...
+    def abort(self, transaction_id: UUID, fencing_token: int = 0) -> None: ...
 
 
 class ParticipantUnavailable(RuntimeError):
     pass
+
+
+class LeadershipUnavailable(RuntimeError):
+    """The instance lost its lease and must leave durable work for recovery."""
 
 
 class HttpWalletParticipant:
@@ -77,15 +81,26 @@ class HttpWalletParticipant:
                 "correlation_id": str(record.correlation_id),
                 "user_id": record.user_id,
                 "points": record.total_points,
+                "fencing_token": record.fencing_token,
             },
         )
         return ParticipantVote(_participant_state(response))
 
-    def commit(self, transaction_id: UUID) -> None:
-        _final_ack(self.client.post(f"/v1/transactions/{transaction_id}/commit"))
+    def commit(self, transaction_id: UUID, fencing_token: int = 0) -> None:
+        _final_ack(
+            self.client.post(
+                f"/v1/transactions/{transaction_id}/commit",
+                headers={"X-Fencing-Token": str(fencing_token)},
+            )
+        )
 
-    def abort(self, transaction_id: UUID) -> None:
-        _final_ack(self.client.post(f"/v1/transactions/{transaction_id}/abort"))
+    def abort(self, transaction_id: UUID, fencing_token: int = 0) -> None:
+        _final_ack(
+            self.client.post(
+                f"/v1/transactions/{transaction_id}/abort",
+                headers={"X-Fencing-Token": str(fencing_token)},
+            )
+        )
 
 
 class HttpCatalogParticipant:
@@ -108,15 +123,26 @@ class HttpCatalogParticipant:
                 "quantity": record.quantity,
                 "expected_reward_version": record.reward_version,
                 "expected_point_cost": record.point_cost,
+                "fencing_token": record.fencing_token,
             },
         )
         return ParticipantVote(_participant_state(response))
 
-    def commit(self, transaction_id: UUID) -> None:
-        _final_ack(self.client.post(f"/v1/transactions/{transaction_id}/commit"))
+    def commit(self, transaction_id: UUID, fencing_token: int = 0) -> None:
+        _final_ack(
+            self.client.post(
+                f"/v1/transactions/{transaction_id}/commit",
+                headers={"X-Fencing-Token": str(fencing_token)},
+            )
+        )
 
-    def abort(self, transaction_id: UUID) -> None:
-        _final_ack(self.client.post(f"/v1/transactions/{transaction_id}/abort"))
+    def abort(self, transaction_id: UUID, fencing_token: int = 0) -> None:
+        _final_ack(
+            self.client.post(
+                f"/v1/transactions/{transaction_id}/abort",
+                headers={"X-Fencing-Token": str(fencing_token)},
+            )
+        )
 
 
 def _participant_state(response: httpx.Response) -> str:
@@ -137,10 +163,12 @@ class TwoPhaseCommitWorkflow:
         wallet: WalletParticipant,
         catalog: CatalogParticipant,
         lock_engine: Engine | None = None,
+        current_fencing_token: Callable[[], int | None] | None = None,
     ) -> None:
         self.repository = repository
         self.wallet = wallet
         self.catalog = catalog
+        self.current_fencing_token = current_fencing_token
         self.lock_engine = lock_engine or _dedicated_lock_engine(repository.engine)
 
     def execute(self, transaction_id: UUID) -> WorkflowRecord:
@@ -213,8 +241,8 @@ class TwoPhaseCommitWorkflow:
                 record = self.repository.record_quote(
                     record.transaction_id, quote.point_cost, quote.version
                 )
-                votes.append(self.wallet.prepare(record).state)
-                votes.append(self.catalog.prepare(record).state)
+                votes.append(self.wallet.prepare(self._with_current_token(record)).state)
+                votes.append(self.catalog.prepare(self._with_current_token(record)).state)
             except (httpx.TimeoutException, httpx.TransportError, ParticipantUnavailable):
                 votes.append("ABORTED")
             logger.info("2PC votes collected: %s", votes, extra={"state": "PREPARING"})
@@ -229,13 +257,21 @@ class TwoPhaseCommitWorkflow:
             )
             return "ABORT_DECIDED"
 
+    def _with_current_token(self, record: WorkflowRecord) -> WorkflowRecord:
+        if self.current_fencing_token is None:
+            return record
+        token = self.current_fencing_token()
+        if token is None:
+            raise LeadershipUnavailable("Coordinator no longer holds leadership")
+        return replace(record, fencing_token=token)
+
     def _deliver_decision(self, record: WorkflowRecord) -> WorkflowRecord:
         operation = "commit" if record.status == "COMMIT_DECIDED" else "abort"
         terminal = "COMMITTED" if operation == "commit" else "ABORTED"
         with log_context(correlation_id=record.correlation_id):
             try:
-                getattr(self.wallet, operation)(record.transaction_id)
-                getattr(self.catalog, operation)(record.transaction_id)
+                getattr(self.wallet, operation)(record.transaction_id, self._current_token(record))
+                getattr(self.catalog, operation)(record.transaction_id, self._current_token(record))
             except (httpx.TimeoutException, httpx.TransportError, ParticipantUnavailable) as error:
                 logger.warning(
                     "2PC %s not acknowledged yet; it will be retransmitted: %r",
@@ -248,6 +284,14 @@ class TwoPhaseCommitWorkflow:
                 record.transaction_id, terminal, "all participants acknowledged final decision"
             )
             return finalized
+
+    def _current_token(self, record: WorkflowRecord) -> int:
+        if self.current_fencing_token is None:
+            return int(record.fencing_token or 0)
+        token = self.current_fencing_token()
+        if token is None:
+            raise LeadershipUnavailable("Coordinator no longer holds leadership")
+        return token
 
 
 def _dedicated_lock_engine(repository_engine: Engine) -> Engine:
@@ -262,19 +306,26 @@ def _dedicated_lock_engine(repository_engine: Engine) -> Engine:
     if url is None:
         # Lightweight fake repositories in unit tests provide their own engine.
         return repository_engine
-    return create_engine(
-        url,
-        pool_pre_ping=True,
-        pool_size=int(os.environ.get("COORDINATOR_LOCK_POOL_SIZE", "5")),
-        max_overflow=int(os.environ.get("COORDINATOR_LOCK_MAX_OVERFLOW", "10")),
-        pool_timeout=float(os.environ.get("COORDINATOR_LOCK_POOL_TIMEOUT_SECONDS", "30")),
+    return trace_engine(
+        create_engine(
+            url,
+            pool_pre_ping=True,
+            pool_size=int(os.environ.get("COORDINATOR_LOCK_POOL_SIZE", "5")),
+            max_overflow=int(os.environ.get("COORDINATOR_LOCK_MAX_OVERFLOW", "10")),
+            pool_timeout=float(os.environ.get("COORDINATOR_LOCK_POOL_TIMEOUT_SECONDS", "30")),
+        )
     )
 
 
-def default_workflow(repository: PostgresCoordinatorRepository) -> TwoPhaseCommitWorkflow:
+def default_workflow(
+    repository: PostgresCoordinatorRepository,
+    *,
+    current_fencing_token: Callable[[], int | None] | None = None,
+) -> TwoPhaseCommitWorkflow:
     timeout = float(os.environ.get("COORDINATOR_HTTP_TIMEOUT_SECONDS", "2"))
     return TwoPhaseCommitWorkflow(
         repository,
         HttpWalletParticipant(os.environ.get("WALLET_URL", "http://wallet:8001"), timeout),
         HttpCatalogParticipant(os.environ.get("CATALOG_URL", "http://catalog:8002"), timeout),
+        current_fencing_token=current_fencing_token,
     )

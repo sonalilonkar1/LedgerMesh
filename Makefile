@@ -1,4 +1,4 @@
-.PHONY: install format lint test check contracts-check contracts-compat run-coordinator run-coordinator-saga run-wallet run-wallet-saga run-catalog run-catalog-saga run-ledger run-audit-consumer infra-up infra-status infra-smoke infra-logs infra-down infra-reset db-upgrade db-downgrade db-reset db-test test-2pc test-2pc-integration db-seed db-baseline db-prepared-list db-prepared-clean images-build images-check
+.PHONY: install format lint test check contracts-check contracts-compat security-scan security-deps security-secrets security-images run-coordinator run-coordinator-saga run-wallet run-wallet-saga run-catalog run-catalog-saga run-ledger run-audit-consumer infra-up infra-status infra-smoke infra-logs infra-down infra-reset db-upgrade db-downgrade db-reset db-test test-2pc test-2pc-integration db-seed db-baseline db-prepared-list db-prepared-clean images-build images-check metrics-invariants metrics-open etcd-smoke k8s-up k8s-smoke k8s-down
 
 COMPOSE_FILE ?= infra/compose.yaml
 COMPOSE := docker compose -f $(COMPOSE_FILE)
@@ -29,33 +29,59 @@ contracts-compat:
 
 check: lint test
 
+# Security scans (LM-042, docs/security.md). security-scan is what CI runs:
+#   security-deps     pip-audit over both uv lockfiles (needs network)
+#   security-secrets  gitleaks over every commit on every ref, or SCAN_RANGE=a..b (needs Docker)
+#   security-images   build the images, then Trivy with the CI policy (needs Docker)
+security-scan: security-deps security-secrets
+
+security-deps:
+	bash infra/scripts/dependency_audit.sh
+
+security-secrets:
+	bash infra/scripts/secret_scan.sh
+
+# Local development only (LM-042): --reload and the Compose database password
+# are refused anywhere but LEDGERMESH_ENV=local or test, which these default to.
+LOCAL_ENV = LEDGERMESH_ENV=$${LEDGERMESH_ENV:-local}
+REQUIRE_LOCAL = @case "$${LEDGERMESH_ENV:-local}" in local|test) ;; \
+	*) echo "run-* targets are for local development; LEDGERMESH_ENV=$$LEDGERMESH_ENV" >&2; exit 1;; esac
+
 run-coordinator:
-	uv run uvicorn services.coordinator.app.main:app --reload --port 8000
+	$(REQUIRE_LOCAL)
+	$(LOCAL_ENV) uv run uvicorn services.coordinator.app.main:app --reload --port 8000
 
 run-coordinator-saga:
-	COORDINATOR_DATABASE_URL=$${COORDINATOR_DATABASE_URL:-postgresql+psycopg://coordinator:ledgermesh_dev@localhost:54321/coordinator} \
+	$(REQUIRE_LOCAL)
+	$(LOCAL_ENV) COORDINATOR_DATABASE_URL=$${COORDINATOR_DATABASE_URL:-postgresql+psycopg://coordinator:ledgermesh_dev@localhost:54321/coordinator} \
 	  CATALOG_URL=$${CATALOG_URL:-http://localhost:8002} \
 	  uv run python -m services.coordinator.app.saga_worker
 
 run-wallet:
-	uv run uvicorn services.wallet.app.main:app --reload --port 8001
+	$(REQUIRE_LOCAL)
+	$(LOCAL_ENV) uv run uvicorn services.wallet.app.main:app --reload --port 8001
 
 run-wallet-saga:
-	WALLET_DATABASE_URL=$${WALLET_DATABASE_URL:-postgresql+psycopg://wallet:ledgermesh_dev@localhost:54322/wallet} \
+	$(REQUIRE_LOCAL)
+	$(LOCAL_ENV) WALLET_DATABASE_URL=$${WALLET_DATABASE_URL:-postgresql+psycopg://wallet:ledgermesh_dev@localhost:54322/wallet} \
 	  uv run python -m services.wallet.app.saga_worker
 
 run-catalog:
-	uv run uvicorn services.catalog.app.main:app --reload --port 8002
+	$(REQUIRE_LOCAL)
+	$(LOCAL_ENV) uv run uvicorn services.catalog.app.main:app --reload --port 8002
 
 run-catalog-saga:
-	CATALOG_DATABASE_URL=$${CATALOG_DATABASE_URL:-postgresql+psycopg://catalog:ledgermesh_dev@localhost:54323/catalog} \
+	$(REQUIRE_LOCAL)
+	$(LOCAL_ENV) CATALOG_DATABASE_URL=$${CATALOG_DATABASE_URL:-postgresql+psycopg://catalog:ledgermesh_dev@localhost:54323/catalog} \
 	  uv run python -m services.catalog.app.saga_worker
 
 run-ledger:
-	uv run uvicorn services.audit_ledger.app.main:app --reload --port 8003
+	$(REQUIRE_LOCAL)
+	$(LOCAL_ENV) uv run uvicorn services.audit_ledger.app.main:app --reload --port 8003
 
 run-audit-consumer:
-	AUDIT_LEDGER_DATABASE_URL=$${AUDIT_LEDGER_DATABASE_URL:-postgresql+psycopg://audit_ledger:ledgermesh_dev@localhost:54324/audit_ledger} \
+	$(REQUIRE_LOCAL)
+	$(LOCAL_ENV) AUDIT_LEDGER_DATABASE_URL=$${AUDIT_LEDGER_DATABASE_URL:-postgresql+psycopg://audit_ledger:ledgermesh_dev@localhost:54324/audit_ledger} \
 	  uv run python -m services.audit_ledger.app.event_worker
 
 infra-up:
@@ -67,6 +93,10 @@ infra-status:
 infra-smoke:
 	bash infra/scripts/smoke-test.sh
 
+# Check that all three etcd members are healthy and joined to one cluster.
+etcd-smoke:
+	bash infra/scripts/etcd-smoke.sh
+
 infra-logs:
 	$(COMPOSE) logs --follow --tail=200
 
@@ -75,6 +105,15 @@ infra-down:
 
 infra-reset:
 	$(COMPOSE) down --volumes --remove-orphans
+
+# Metrics (LM-034). Prometheus and Grafana start with infra-up. The invariant
+# exporter runs on the host and checks the four Compose databases.
+metrics-invariants:
+	uv run python -m infra.scripts.invariant_exporter
+
+metrics-open:
+	@echo "Grafana:    http://localhost:$${GRAFANA_PORT:-3000}/d/ledgermesh-comparison"
+	@echo "Prometheus: http://localhost:$${PROMETHEUS_PORT:-9090}/targets"
 
 # Database migrations (LM-005). They target the Compose databases on their host
 # ports; pass SERVICES="wallet catalog" to limit them. Rolling back deletes data,
@@ -133,9 +172,26 @@ images-build:
 	    -t ledgermesh-$$name:$(IMAGE_REVISION) . || exit 1; \
 	done
 
+security-images: images-build
+	for name in coordinator wallet catalog audit-ledger; do \
+	  bash infra/scripts/image_scan.sh ledgermesh-$$name:$(IMAGE_REVISION) || exit 1; \
+	done
+
 images-check: images-build
 	for spec in coordinator:8000 wallet:8001 catalog:8002 audit-ledger:8003; do \
 	  name=$${spec%%:*}; port=$${spec#*:}; \
 	  bash infra/scripts/check_image.sh ledgermesh-$$name:$(IMAGE_REVISION) $$name $$port || exit 1; \
 	done
 
+
+# Kubernetes on a local kind cluster named lm041 (LM-041). The kubeconfig goes to
+# /tmp/lm041.kubeconfig, so the default kubectl context is never changed.
+# See infra/k8s/README.md.
+k8s-up:
+	bash infra/k8s/kind-up.sh
+
+k8s-smoke:
+	bash infra/k8s/smoke.sh
+
+k8s-down:
+	bash infra/k8s/kind-down.sh

@@ -105,6 +105,13 @@ paths:
       operationId: commitWalletDeduction
       parameters:
         - $ref: "#/components/parameters/TransactionId"
+        - name: X-Fencing-Token
+          in: header
+          required: false
+          schema:
+            type: integer
+            minimum: 0
+            default: 0
       responses:
         "200":
           description: Idempotent `COMMITTED` result
@@ -129,6 +136,13 @@ paths:
       operationId: abortWalletDeduction
       parameters:
         - $ref: "#/components/parameters/TransactionId"
+        - name: X-Fencing-Token
+          in: header
+          required: false
+          schema:
+            type: integer
+            minimum: 0
+            default: 0
       responses:
         "200":
           description: Idempotent `ABORTED` result; an unknown transaction creates an abort tombstone
@@ -172,6 +186,13 @@ components:
       schema:
         type: string
         format: uuid
+    FencingToken:
+      name: X-Fencing-Token
+      in: header
+      required: false
+      schema:
+        type: integer
+        minimum: 0
   responses:
     Problem:
       description: Participant request failed
@@ -266,6 +287,10 @@ components:
         points:
           type: integer
           minimum: 1
+        fencing_token:
+          type: integer
+          minimum: 0
+          default: 0
     ParticipantResponse:
       type: object
       additionalProperties: false
