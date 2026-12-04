@@ -35,7 +35,7 @@ set it for the worker). If one is missing it stops and says which.
 | `--run-time` | How long to apply load, for example `30s` or `2m` |
 | `--settle-timeout` | How long to wait afterwards for transactions to reach a final state (default `30s`) |
 | `--think-time` | Seconds each user waits between redemptions, `min-max` (default `0.2-0.6`) |
-| `--fault` | A scheduled fault; repeat the option for several (see below) |
+| `--fault` | A scheduled fault, `kind:target@start+length`; repeat the option for several (see below) |
 | `--lm-user`, `--lm-reward` | Who redeems what (default `user-alice`, `reward-coffee`) |
 | `--no-reset` | Skip the database reset |
 
@@ -124,6 +124,46 @@ six seconds to become ready after `docker compose start`.
 
 Targets: `coordinator`, `wallet`, `catalog`, `audit-ledger`, `kafka`. The Saga
 workers run on the host, not in Compose, so they are not fault targets yet.
+
+### Duplicate and out-of-order events
+
+Two more faults act on Kafka messages the Saga already sent instead of on a service.
+They need `--mode saga`, and the worker that reads the topic must be running (for
+`redemption.events` that is `make run-audit-consumer`, which the Saga preflight does
+not require).
+
+| Fault | What happens | Topics |
+|---|---|---|
+| `duplicate:<topic>@start+length` | the next message on the topic is published a second time | `wallet.commands`, `catalog.commands`, `wallet.results`, `catalog.results`, `redemption.events` |
+| `reorder:<topic>@start+length` | the first two messages with one key are published again, the newer one first | the same topics |
+
+```bash
+uv run python -m tests.load.run --mode saga --users 4 --run-time 40s \
+    --fault duplicate:wallet.commands@10s+15s \
+    --fault reorder:catalog.commands@30s+15s
+```
+
+A temporary consumer with no consumer group watches the topic from the fault's start,
+so it cannot disturb the workers. `length` is how long it waits for the messages. The
+copies keep the original bytes, so the `event_id`, transaction ID, topic, key and
+headers are unchanged: exactly what a producer retry or a replay could deliver. A
+reordered pair is copies of two messages that were already delivered, so they arrive
+after the originals with the newer one first. Holding a message back before its first
+delivery would need a proxy and is not implemented.
+
+Each fault writes an `inject` line to `faults.jsonl` with the same stable `fault_id`
+as every other fault, the topic, the captured and replayed `event_id`s and transaction
+IDs, the partitions and offsets of the copies, and the result. Then it waits until
+the topic's consumer group has committed past every copy, which means the worker
+read the copy and discarded it, because the original is earlier on the same partition.
+It does not read worker metrics: several workers can share one group (Compose also runs
+a Coordinator Saga worker), so one worker's counters would miss copies. The consumer can
+lag, so the wait is up to 90 seconds.
+
+The run is invalid if no message could be copied, Kafka cannot be reached, a copy is not
+consumed in time, or a Kafka client cannot be closed. The clients are always closed in a
+`cleanup` line, also after a failure. Duplicate business effects and a second terminal
+outcome are caught by the invariant check after the run, like any other run.
 
 The commands find the stack the way `docker compose` does. If you started it
 with `-p <name>`, set `COMPOSE_PROJECT_NAME=<name>` for the run as well.
@@ -238,16 +278,22 @@ assertion-based race tests are LM-045 (`tests/integration/test_*_competing.py`, 
 | Kafka interruption (`kill`, `pause`, `stop` on `kafka`) | Implemented | `faults.py` |
 | Concurrent redemptions of one balance or one reward | Implemented | `--scenario` above |
 | Cleanup and recovery check after every fault, also after a failed or timed-out injection | Implemented | `faults.py` |
-| Duplicate and out-of-order Kafka events | Deferred to #NNN | |
-| Network latency and cut connections (Toxiproxy) | Deferred to #NNN | |
-| Faults on the Saga workers (they run on the host, not in Compose) | Deferred to #NNN | |
-| Tagging service logs with the `fault_id` | Deferred to LM-032/LM-036 | |
+| Duplicate and out-of-order Kafka events (every Saga topic) | Implemented | `events.py` |
+
+Every row of the LM-035 objective is implemented: Coordinator and participant crashes,
+timeouts, Kafka interruption, duplicate events and races. Out-of-order delivery is
+implemented as described under "Duplicate and out-of-order events".
+
+Not part of LM-035, and not implemented: network latency and cut connections
+(Toxiproxy), holding a message back before its first delivery, faults on the Saga
+workers (they run on the host, not in Compose), and tagging service logs with the
+`fault_id` (LM-032/LM-036).
 
 Every implemented fault has a repeatable trigger and cleanup, a stable `fault_id` in
-`faults.jsonl`, a health check after cleanup, and the invariant check after the run.
+`faults.jsonl`, a check that it was undone (service healthy again, or the Kafka clients
+closed), and the invariant check after the run.
 `test_each_supported_fault_is_triggered_cleaned_up_recorded_and_checked` covers every
-kind on every target.
+service fault kind on every target, and `test_events.py` the event faults.
 
 This PR delivers the load and fault harness for 2PC and Saga with the faults above and
-the contention scenarios. The deferred rows are tracked in the follow-up issue and are
-not part of what this PR claims.
+the contention scenarios.

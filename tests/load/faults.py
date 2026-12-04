@@ -20,6 +20,11 @@ The stack is found the way ``docker compose`` finds it, so a stack started with
 for example ``pause:wallet@10s+5s``: pause the Wallet 10 seconds into the load
 and restore it 5 seconds later.
 
+Two more kinds act on Kafka messages instead of a service (see ``events.py``), for
+example ``duplicate:wallet.commands@10s+5s`` or ``reorder:wallet.commands@10s+5s``.
+They need ``--mode saga``: the next message on the topic is published again, with its
+original event ID, and the invariant check afterwards must find no extra effect.
+
 Run one by hand while the stack is up:
 
     uv run python -m tests.load.faults inject pause wallet
@@ -38,6 +43,10 @@ import urllib.request
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
+
+from aiokafka.errors import KafkaError
+
+from tests.load.events import EVENT_KINDS, EVENT_TOPICS, EventFault, EventFaultError
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 COMPOSE = ["docker", "compose", "-f", str(REPO_ROOT / "infra" / "compose.yaml")]
@@ -91,9 +100,16 @@ class FaultSpec:
             start, length = when.split("+")
         except ValueError as error:
             raise FaultError(f"expected kind:target@start+length, got {text!r}") from error
-        if kind not in KINDS:
-            raise FaultError(f"unknown fault {kind!r}; choose from {', '.join(KINDS)}")
-        if target not in TARGETS:
+        if kind in EVENT_KINDS:
+            if target not in EVENT_TOPICS:
+                raise FaultError(
+                    f"{kind} acts on a topic; choose from {', '.join(EVENT_TOPICS)}, got {target!r}"
+                )
+        elif kind not in KINDS:
+            raise FaultError(
+                f"unknown fault {kind!r}; choose from {', '.join([*KINDS, *EVENT_KINDS])}"
+            )
+        elif target not in TARGETS:
             raise FaultError(f"unknown target {target!r}; choose from {', '.join(TARGETS)}")
         return cls(kind, target, parse_seconds(start), parse_seconds(length))
 
@@ -259,7 +275,36 @@ class FaultRunner:
         finally:
             lock.release()
 
+    def _event_lifecycle(self, spec: FaultSpec) -> None:
+        """Duplicate or reorder real Kafka messages, then always close the clients."""
+        issued = self._offset()
+        fault = None
+        try:
+            fault = EventFault(spec.kind, spec.target, spec.length, self._abort)
+            details = fault.inject()
+            self._record("inject", spec, ok=True, issued_offset_seconds=issued, **details)
+        except (EventFaultError, KafkaError, OSError) as error:
+            self._record(
+                "inject", spec, ok=False, issued_offset_seconds=issued, error=_describe(error)
+            )
+            self._problem(f"{spec} could not be injected: {_describe(error)}")
+        finally:
+            leftovers = fault.cleanup() if fault is not None else []
+            self._record(
+                "cleanup",
+                spec,
+                ok=not leftovers,
+                issued_offset_seconds=self._offset(),
+                clients_closed=not leftovers,
+                errors=leftovers,
+            )
+            if leftovers:
+                self._problem(f"{spec} left Kafka clients open: {'; '.join(leftovers)}")
+
     def _lifecycle(self, spec: FaultSpec) -> None:
+        if spec.kind in EVENT_KINDS:
+            self._event_lifecycle(spec)
+            return
         # "issued" is when the command was sent; the event itself is logged once
         # it returns, so a slow command (a graceful stop) is not mistaken for delay.
         issued = self._offset()
@@ -342,7 +387,7 @@ def _describe(error: Exception) -> str:
 def main() -> None:
     parser = argparse.ArgumentParser(description="Cause or undo one fault by hand.")
     parser.add_argument("action", choices=["inject", "cleanup"])
-    parser.add_argument("kind", choices=list(KINDS))
+    parser.add_argument("kind", choices=list(KINDS))  # event faults are scheduled through run.py
     parser.add_argument("target", choices=list(TARGETS))
     args = parser.parse_args()
     (inject if args.action == "inject" else cleanup)(args.kind, args.target)
