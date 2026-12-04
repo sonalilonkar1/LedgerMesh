@@ -11,7 +11,7 @@
 #   2. minting an access token for the VM's service account;
 #   3. on the VM over IAP SSH: plain `sudo`, any sudo command other than the
 #      deploy agent, and reading a token from the metadata server.
-# It also checks that the deploy user can run the deploy agent (`status`).
+# It also checks that sudo lets the deploy user run the deploy agent (`sudo -l`).
 # Exit status: 0 every check refused, 1 something the deploy identity must
 # not be able to do worked (or a check could not run), 2 usage.
 set -euo pipefail
@@ -84,7 +84,7 @@ if curl -fsS -m 5 -H "Metadata-Flavor: Google" \
 else
   echo "metadata-token=refused"
 fi
-if sudo -n /usr/local/sbin/ledgermesh-deploy status >/dev/null 2>&1; then echo "agent=allowed"; else echo "agent=refused"; fi'
+if sudo -n -l /usr/local/sbin/ledgermesh-deploy >/dev/null 2>&1; then echo "agent=allowed"; else echo "agent=refused"; fi'
 ssh_status=0
 answers="$("${G[@]}" compute ssh "$VM" --zone "$ZONE" --tunnel-through-iap \
   --ssh-key-expire-after 1h --command "bash -c $(printf '%q' "$remote")" 2>/dev/null)" || ssh_status=$?
