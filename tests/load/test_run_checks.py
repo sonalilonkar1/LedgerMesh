@@ -274,7 +274,7 @@ COMPOSE_COMMANDS = {
 }
 
 
-@pytest.mark.parametrize("target", ["wallet", "kafka"])
+@pytest.mark.parametrize("target", [*fault_module.TARGETS])
 @pytest.mark.parametrize("kind", ["kill", "pause", "stop"])
 def test_each_supported_fault_is_triggered_cleaned_up_recorded_and_checked(
     kind, target, tmp_path, monkeypatch, settled
@@ -311,3 +311,144 @@ def test_each_supported_fault_is_triggered_cleaned_up_recorded_and_checked(
     assert lines[-1]["recovered"] is True
     assert checked == [True]  # the invariant checker ran after the fault
     assert runner.problems == [] and problems == []
+
+
+def test_a_timed_out_injection_is_cleaned_up_with_retries_and_still_invalidates_the_run(
+    tmp_path, monkeypatch
+):
+    """Docker applied the pause, then the command timed out; the first cleanup also fails."""
+    attempts = []
+
+    def cleanup(kind, target):
+        attempts.append(target)
+        if len(attempts) == 1:
+            raise subprocess.CalledProcessError(1, "docker", stderr="container is busy")
+
+    def inject(kind, target):
+        raise subprocess.TimeoutExpired("docker", 120)
+
+    monkeypatch.setattr(fault_module, "inject", inject)
+    monkeypatch.setattr(fault_module, "cleanup", cleanup)
+    monkeypatch.setattr(fault_module, "CLEANUP_RETRY_SECONDS", 0.01)
+    monkeypatch.setattr(fault_module, "seconds_until_healthy", lambda target: 0.3)
+
+    runner = FaultRunner([FaultSpec.parse("pause:wallet@0s+0s")], tmp_path / "f.jsonl", time.time())
+    runner.start()
+    for thread in runner._threads:
+        thread.join(timeout=5)
+
+    log = [json.loads(line) for line in (tmp_path / "f.jsonl").read_text().splitlines()]
+    assert attempts == ["wallet", "wallet"]  # retried after the first cleanup failed
+    assert log[0]["event"] == "inject" and log[0]["ok"] is False
+    assert log[1]["event"] == "cleanup" and log[1]["ok"] and log[1]["attempts"] == 2
+    assert log[1]["recovered"] is True  # health was checked and restored
+    assert any("could not be injected" in problem for problem in runner.problems)  # run invalid
+
+
+def test_a_failed_injection_whose_cleanup_never_works_makes_the_run_invalid(tmp_path, monkeypatch):
+    def inject(kind, target):
+        raise subprocess.TimeoutExpired("docker", 120)
+
+    def cleanup(kind, target):
+        raise subprocess.CalledProcessError(1, "docker", stderr="still failing")
+
+    monkeypatch.setattr(fault_module, "inject", inject)
+    monkeypatch.setattr(fault_module, "cleanup", cleanup)
+    monkeypatch.setattr(fault_module, "CLEANUP_RETRY_SECONDS", 0.01)
+    monkeypatch.setattr(fault_module, "RECOVERY_TIMEOUT_SECONDS", 0.05)
+
+    runner = FaultRunner([FaultSpec.parse("pause:wallet@0s+0s")], tmp_path / "f.jsonl", time.time())
+    runner.start()
+    for thread in runner._threads:
+        thread.join(timeout=5)
+
+    assert any("could not be cleaned up" in problem for problem in runner.problems)
+
+
+@pytest.mark.parametrize("target", [*fault_module.TARGETS])
+def test_the_fault_is_cleaned_up_when_the_load_ends_while_it_is_active(
+    target, tmp_path, monkeypatch
+):
+    calls = []
+    monkeypatch.setattr(fault_module, "inject", lambda kind, name: calls.append(f"inject {name}"))
+    monkeypatch.setattr(fault_module, "cleanup", lambda kind, name: calls.append(f"cleanup {name}"))
+    monkeypatch.setattr(fault_module, "seconds_until_healthy", lambda name: 0.1)
+
+    runner = FaultRunner(
+        [FaultSpec.parse(f"stop:{target}@0s+600s")], tmp_path / "f.jsonl", time.time()
+    )
+    runner.start()
+    deadline = time.time() + 5
+    while "inject " + target not in calls and time.time() < deadline:
+        time.sleep(0.01)
+    runner.finish()  # the load ends long before the 600 s fault would
+
+    assert calls == [f"inject {target}", f"cleanup {target}"]
+    assert any("cut short" in problem for problem in runner.problems)
+
+
+@pytest.mark.parametrize("target", [*fault_module.TARGETS])
+def test_a_service_that_does_not_recover_invalidates_the_run(target, tmp_path, monkeypatch):
+    monkeypatch.setattr(fault_module, "inject", lambda kind, name: None)
+    monkeypatch.setattr(fault_module, "cleanup", lambda kind, name: None)
+    monkeypatch.setattr(fault_module, "seconds_until_healthy", lambda name: None)
+
+    runner = FaultRunner(
+        [FaultSpec.parse(f"kill:{target}@0s+0s")], tmp_path / "f.jsonl", time.time()
+    )
+    runner.start()
+    for thread in runner._threads:
+        thread.join(timeout=5)
+
+    assert any("not healthy again" in problem for problem in runner.problems)
+
+
+# --- contention scenarios ---------------------------------------------------------
+
+
+def parsed(*argv):
+    import argparse
+
+    namespace = argparse.Namespace(
+        scenario=None, users=None, lm_user=None, lm_reward=None, think_time=None
+    )
+    for name, value in zip(argv[::2], argv[1::2], strict=True):
+        setattr(namespace, name, value)
+    run_module.apply_scenario(namespace)
+    return namespace
+
+
+def test_without_a_scenario_the_usual_defaults_apply():
+    args = parsed()
+    assert (args.users, args.lm_user, args.lm_reward, args.think_time) == (
+        10,
+        "user-alice",
+        "reward-coffee",
+        "0.2-0.6",
+    )
+
+
+def test_the_balance_race_targets_the_wallet_that_can_afford_one_redemption():
+    args = parsed("scenario", "balance-race")
+    assert (args.lm_user, args.lm_reward) == ("user-carol", "reward-coffee")
+    assert args.users == 20 and args.think_time == "0-0.05"
+
+
+def test_the_last_unit_race_targets_the_reward_with_one_unit_left():
+    args = parsed("scenario", "last-unit-race")
+    assert (args.lm_user, args.lm_reward) == ("user-alice", "reward-last-unit")
+
+
+def test_an_explicit_option_beats_the_scenario():
+    args = parsed("scenario", "balance-race", "users", 5)
+    assert args.users == 5 and args.lm_user == "user-carol"
+
+
+def test_the_scenarios_use_seeded_resources():
+    from infra.scripts import seed
+
+    wallets = {wallet.user_id: wallet.available_points for wallet in seed.WALLETS}
+    rewards = {reward.reward_id: reward.total_inventory for reward in seed.REWARDS}
+    for preset in run_module.SCENARIOS.values():
+        assert preset["lm_user"] in wallets and preset["lm_reward"] in rewards
+    assert wallets["user-carol"] == 150 and rewards["reward-last-unit"] == 1

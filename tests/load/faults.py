@@ -292,10 +292,11 @@ class FaultRunner:
                 cleanup(spec.kind, spec.target)
                 break
             except (subprocess.SubprocessError, OSError) as error:
-                # After a failed inject the service was probably untouched, so "not
-                # paused" style errors are expected there and are not a problem.
-                out_of_time = time.monotonic() - begin >= RECOVERY_TIMEOUT_SECONDS
-                if after_failed_inject or out_of_time:
+                # A command that timed out may still have taken effect, so cleanup is
+                # always retried, also after a failed injection, until it works or
+                # the recovery timeout runs out. Something it depends on may still be
+                # down (another fault).
+                if time.monotonic() - begin >= RECOVERY_TIMEOUT_SECONDS:
                     self._record(
                         "cleanup",
                         spec,
@@ -305,10 +306,8 @@ class FaultRunner:
                         after_failed_inject=after_failed_inject,
                         error=_describe(error),
                     )
-                    if not after_failed_inject:
-                        self._problem(f"{spec} could not be cleaned up: {_describe(error)}")
+                    self._problem(f"{spec} could not be cleaned up: {_describe(error)}")
                     return
-                # Something it depends on may still be down (another fault); try again.
                 time.sleep(CLEANUP_RETRY_SECONDS)
         # The service counts as recovered once it is ready again (/health answers,
         # or Docker reports Kafka healthy), which can be seconds after the cleanup
