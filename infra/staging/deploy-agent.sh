@@ -7,6 +7,7 @@
 #   ledgermesh-deploy resolve <previous|last-known-good|sha>
 #   ledgermesh-deploy status [--expect <sha>]
 #   ledgermesh-deploy logs [--sha <sha>]        (writes a .tgz to stdout)
+#   ledgermesh-deploy fixtures <run_id>         (hosted smoke rows, LM-050)
 #
 # vm-startup.sh installs this file, root-owned and read-only, as
 # /usr/local/sbin/ledgermesh-deploy, and a sudoers rule that lets the deploy
@@ -59,7 +60,7 @@ die() {
   exit 2
 }
 
-[[ $# -ge 1 ]] || die "usage: ledgermesh-deploy <deploy|promote|rollback|resolve|status|logs> [args]"
+[[ $# -ge 1 ]] || die "usage: ledgermesh-deploy <deploy|promote|rollback|resolve|status|logs|fixtures> [args]"
 COMMAND="$1"
 shift
 ARGS=("$@")
@@ -170,6 +171,12 @@ case "$COMMAND" in
     check_args --expect
     need_current
     exec bash "$CURRENT_DEPLOY" ${DEPLOY_OPTIONS[@]+"${DEPLOY_OPTIONS[@]}"} status ${ARGS[@]+"${ARGS[@]}"}
+    ;;
+  fixtures)
+    [[ ${#ARGS[@]} -eq 1 && "${ARGS[0]}" =~ ^[a-z0-9]{6,40}$ ]] \
+      || die "fixtures needs exactly one run id of 6-40 lowercase letters and digits"
+    need_current
+    exec bash "$CURRENT_DEPLOY" ${DEPLOY_OPTIONS[@]+"${DEPLOY_OPTIONS[@]}"} fixtures "${ARGS[0]}"
     ;;
   logs)
     check_args --sha

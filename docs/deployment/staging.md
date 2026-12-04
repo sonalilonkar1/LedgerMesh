@@ -475,7 +475,7 @@ On the VM, `vm-startup.sh`:
 
 - rejects TCP traffic to the metadata server `169.254.169.254` from every process that is not root (`iptables -A OUTPUT … -m owner ! --uid-owner 0 -j REJECT`), so a normal user on the VM cannot obtain the VM service account's token. Containers were already blocked (§10).
 
-The agent accepts only `deploy`, `promote`, `rollback`, `resolve`, `status` and `logs`, each with fixed options whose values must match strict patterns (full SHAs, GitHub logins, `https://github.com/…` run URLs, image digests). It never runs anything the caller uploads:
+The agent accepts only `deploy`, `promote`, `rollback`, `resolve`, `status`, `logs` and `fixtures` (the hosted smoke suite's per-run rows, LM-050), each with fixed options whose values must match strict patterns (full SHAs, GitHub logins, `https://github.com/…` run URLs, image digests, smoke run ids). It never runs anything the caller uploads:
 
 - `deploy <sha>` asks the GitHub compare API whether `<sha>` is on `main` of `sonalilonkar1/LedgerMesh` (it must be identical to or behind `main`), downloads that commit from GitHub itself, and runs its `infra/staging/deploy.sh`. A commit that is not on `main`, or a GitHub error, is refused before anything changes.
 - Every other command runs `deploy.sh` from the bundle of the release that is running now (`/opt/ledgermesh/staging`, root-owned). Rollbacks can only go to releases recorded on the VM.
