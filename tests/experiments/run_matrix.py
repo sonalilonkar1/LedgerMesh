@@ -126,6 +126,11 @@ def summarize(
     attempted = sum(submissions.values())
     accepted = submissions.get("accepted", 0) + submissions.get("recovered_existing", 0)
     terminal = sum(outcomes.values())
+    problems = list(summary.get("problems", []))
+    if attempted and accepted == 0:
+        problems.append("no redemption was accepted; Coordinator may not be leader")
+    if accepted and terminal == 0:
+        problems.append("accepted redemptions produced no terminal outcome")
     successful = outcomes.get("COMMITTED", 0) + outcomes.get("COMPLETED", 0)
     latency_sum = delta(after, before, "ledgermesh_redemption_duration_seconds_sum")
     latency_count = delta(after, before, "ledgermesh_redemption_duration_seconds_count")
@@ -135,8 +140,8 @@ def summarize(
     fault_records = []
     # FaultRunner writes JSONL; the caller adds this file's contents below.
     return {
-        "valid": bool(summary.get("valid")) and not summary.get("invariant_violations"),
-        "problems": summary.get("problems", []),
+        "valid": bool(summary.get("valid")) and not problems,
+        "problems": problems,
         "attempted": attempted,
         "accepted": accepted,
         "terminal": terminal,
