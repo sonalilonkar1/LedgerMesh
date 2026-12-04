@@ -305,6 +305,94 @@ def test_failover_stamps_new_term_and_stale_refund_retry_reaches_compensated(dat
     assert row(saga_db, created.transaction_id).status == "COMPENSATED"
 
 
+def test_failover_stamps_new_term_and_stale_release_retry_reaches_compensated(
+    database_url, saga_db
+):
+    repository = PostgresCoordinatorRepository(saga_db)
+    created = create(repository, fencing_token=1)
+    active_term = [1]
+    asyncio.run(start(database_url, created.transaction_id, lambda: active_term[0]))
+
+    current = row(saga_db, created.transaction_id)
+    asyncio.run(
+        consume(
+            database_url,
+            result(
+                current,
+                "wallet.points_deducted",
+                aggregate_type="wallet",
+                aggregate_id=current.user_id,
+                fencing_token=1,
+            ),
+            lambda: active_term[0],
+        )
+    )
+    asyncio.run(
+        begin_compensation(
+            database_url,
+            created.transaction_id,
+            reservation_may_exist=True,
+        )
+    )
+    stale_release = messages(saga_db)[-1].envelope
+    assert stale_release["event_type"] == "catalog.release_inventory"
+    assert stale_release["fencing_token"] == 1
+
+    active_term[0] = 2
+    current = row(saga_db, created.transaction_id)
+    asyncio.run(
+        consume(
+            database_url,
+            result(
+                current,
+                "catalog.release_rejected",
+                aggregate_type="reward",
+                aggregate_id=current.reward_id,
+                fencing_token=1,
+                payload={"reason": "stale_fencing_token"},
+            ),
+            lambda: active_term[0],
+        )
+    )
+    retry = messages(saga_db)[-1].envelope
+    assert retry["event_type"] == "catalog.release_inventory"
+    assert retry["fencing_token"] == 2
+
+    current = row(saga_db, created.transaction_id)
+    asyncio.run(
+        consume(
+            database_url,
+            result(
+                current,
+                "catalog.inventory_released",
+                aggregate_type="reward",
+                aggregate_id=current.reward_id,
+                fencing_token=2,
+            ),
+            lambda: active_term[0],
+        )
+    )
+    refund = messages(saga_db)[-1].envelope
+    assert refund["event_type"] == "wallet.refund_points"
+    assert refund["fencing_token"] == 2
+
+    current = row(saga_db, created.transaction_id)
+    asyncio.run(
+        consume(
+            database_url,
+            result(
+                current,
+                "wallet.points_refunded",
+                aggregate_type="wallet",
+                aggregate_id=current.user_id,
+                fencing_token=2,
+            ),
+            lambda: active_term[0],
+        )
+    )
+    assert row(saga_db, created.transaction_id).status == "COMPENSATED"
+
+
 def test_happy_path_resumes_from_durable_state_after_each_restart(database_url, saga_db):
     repository = PostgresCoordinatorRepository(saga_db)
     created = create(repository)

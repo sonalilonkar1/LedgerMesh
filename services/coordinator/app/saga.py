@@ -241,6 +241,14 @@ class CoordinatorSagaMachine:
                     fencing_token=token,
                 )
             if envelope.event_type == RELEASE_REJECTED:
+                if envelope.payload.get("reason") == "stale_fencing_token":
+                    return self._request_release(
+                        connection,
+                        row,
+                        "stale-term release rejected; retrying under current Coordinator term",
+                        envelope.event_id,
+                        fencing_token=token,
+                    )
                 return self._compensation_rejected(connection, row, envelope, fencing_token=token)
             if envelope.event_type == POINTS_REFUNDED:
                 return self._terminal(
@@ -356,9 +364,10 @@ class CoordinatorSagaMachine:
         This covers a lost result/acknowledgement: participants persist their
         outcome by transaction and operation, so replay returns the same
         applied result (or duplicate) without repeating the business effect.
-        A durable ``release_rejected`` result is not retryable here; Catalog
-        will replay that rejection for this transaction and operation. Such a
-        case remains COMPENSATING for operator investigation.
+        A permanent ``release_rejected`` result is not retryable here; Catalog
+        will replay that rejection for this transaction and operation. A
+        stale-fencing rejection is handled by ``handle_result`` and is
+        automatically reissued under the current Coordinator term.
         """
         row = self._locked(connection, transaction_id)
         if row.coordination_mode != "saga" or row.status != "COMPENSATING":

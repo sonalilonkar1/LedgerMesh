@@ -116,6 +116,7 @@ services:
       timeout: 3s
       retries: 20
       start_period: 10s
+    networks: [backend]
   # Trace store and UI (LM-033). Services send OTLP over HTTP to jaeger:4318
   # on the private network; only the UI is published. Traces are in memory,
   # so they reset when the container restarts.
