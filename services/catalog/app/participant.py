@@ -27,6 +27,7 @@ from services.catalog.app.errors import (
     StaleFencingToken,
 )
 from services.catalog.app.fencing import check_fencing_token
+from services.catalog.app.repository import MAX_VERSION_ATTEMPTS
 
 logger = logging.getLogger(__name__)
 
@@ -202,7 +203,6 @@ class PostgresCatalogParticipantRepository:
                 transaction_id,
                 reward_id,
                 quantity,
-                expected_reward_version,
                 expected_point_cost,
             )
         except UniqueViolation as error:
@@ -306,7 +306,6 @@ class PostgresCatalogParticipantRepository:
         transaction_id: UUID,
         reward_id: str,
         quantity: int,
-        expected_reward_version: int,
         expected_point_cost: int,
     ) -> str:
         url = make_url(self.engine.url.render_as_string(hide_password=False)).set(
@@ -320,29 +319,46 @@ class PostgresCatalogParticipantRepository:
                 "SELECT set_config('lock_timeout', %s, false)",
                 (f"{self._prepare_lock_timeout_ms}ms",),
             )
-            # Optimistic concurrency (LM-028): one compare-and-set against the
-            # version and price the Coordinator quoted. The check and the write
-            # are a single statement, so no lock is taken before deciding. If the
-            # reward moved on, the quote is stale and this participant votes NO,
-            # exactly as before; there is nothing to reload, because the
-            # Coordinator's expected version is part of the request.
-            reserved = connection.execute(
-                """
-                UPDATE rewards
-                   SET available_inventory = available_inventory - %s,
-                       version = version + 1,
-                       updated_at = now()
-                 WHERE reward_id = %s
-                   AND version = %s
-                   AND point_cost = %s
-                   AND available_inventory >= %s
-                RETURNING version
-                """,
-                (quantity, reward_id, expected_reward_version, expected_point_cost, quantity),
-            ).fetchone()
-            if reserved is None:
+            # Optimistic concurrency, as in the Catalog repository and the Wallet participant
+            # (ADR-001 section 8): read the reward, decide from what is there now, then update
+            # only if its version is unchanged. A lost race reloads and decides again; running
+            # out of attempts votes NO. The version the Coordinator quoted is NOT compared:
+            # every reservation bumps it, so racing redemptions of one reward would all be
+            # stale but the first, and participants must not reject on a Coordinator-supplied
+            # aggregate version (section 8.2). The quoted price is still checked, because the
+            # Wallet has already priced the redemption with it.
+            for _attempt in range(MAX_VERSION_ATTEMPTS):
+                reward = connection.execute(
+                    "SELECT version, point_cost, available_inventory FROM rewards "
+                    "WHERE reward_id = %s",
+                    (reward_id,),
+                ).fetchone()
+                if reward is None:
+                    connection.rollback()
+                    return "ABORTED"  # unknown reward
+                version, point_cost, available = reward
+                if point_cost != expected_point_cost or available < quantity:
+                    connection.rollback()
+                    return "ABORTED"  # the price moved, or not enough stock
+                reserved = connection.execute(
+                    """
+                    UPDATE rewards
+                       SET available_inventory = available_inventory - %s,
+                           version = version + 1,
+                           updated_at = now()
+                     WHERE reward_id = %s
+                       AND version = %s
+                       AND point_cost = %s
+                       AND available_inventory >= %s
+                    RETURNING version
+                    """,
+                    (quantity, reward_id, version, expected_point_cost, quantity),
+                ).fetchone()
+                if reserved is not None:
+                    break
+            else:
                 connection.rollback()
-                return "ABORTED"
+                return "ABORTED"  # kept losing the race
 
             connection.execute(
                 """

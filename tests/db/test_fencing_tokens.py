@@ -207,7 +207,7 @@ def test_same_term_2pc_prepares_are_not_globally_serialized(
     else:
         repository = PostgresCatalogParticipantRepository(engine)
 
-        def prepare_business(_transaction_id, _reward_id, _quantity, _version, _point_cost):
+        def prepare_business(_transaction_id, _reward_id, _quantity, _point_cost):
             barrier.wait(timeout=4)
             return "ABORTED"
 

@@ -99,16 +99,75 @@ def test_abort_rolls_back_prepared_reservation_and_is_idempotent(repository):
     "overrides",
     [
         {"quantity": 11},
-        {"expected_reward_version": 1},
         {"expected_point_cost": 999},
         {"reward_id": "missing"},
     ],
 )
-def test_unavailable_inventory_or_stale_quote_is_a_durable_no_vote(repository, overrides):
+def test_unavailable_inventory_or_a_moved_price_is_a_durable_no_vote(repository, overrides):
     result, values = prepare(repository, **overrides)
     repeated = repository.prepare(**values)
     assert result.state == repeated.state == "ABORTED"
     assert inventory(repository) == (10, 0)
+    assert list_prepared(repository.engine) == []
+
+
+def test_a_stale_quoted_version_is_not_a_reason_to_vote_no(repository):
+    """Every reservation bumps the version, so an earlier quote is always stale (ADR-001 8.2)."""
+    first, first_values = prepare(repository, quantity=1, expected_reward_version=0)
+    repository.commit(first_values["transaction_id"])
+    assert inventory(repository) == (9, 1)
+
+    second, second_values = prepare(repository, quantity=1, expected_reward_version=0)
+
+    assert second.state == "PREPARED"  # the quoted version 0 is stale; the reward is at 1
+    repository.commit(second_values["transaction_id"])
+    assert inventory(repository) == (8, 2)
+
+
+def test_a_wildly_wrong_quoted_version_still_prepares(repository):
+    prepared, _ = prepare(repository, expected_reward_version=987_654)
+    assert prepared.state == "PREPARED"
+
+
+def test_racing_redemptions_that_quote_the_same_version_all_succeed_while_stock_lasts(repository):
+    racers = 6
+
+    def redeem(_index):
+        prepared, values = prepare(repository, quantity=1, expected_reward_version=0)
+        decided = (
+            repository.commit(values["transaction_id"])
+            if prepared.state == "PREPARED"
+            else prepared
+        )
+        return decided.state
+
+    with ThreadPoolExecutor(max_workers=racers) as pool:
+        states = list(pool.map(redeem, range(racers)))
+
+    assert states == ["COMMITTED"] * racers
+    assert inventory(repository)[0] == 10 - racers
+    assert reservation_count(repository) == racers
+
+
+def test_racing_redemptions_never_oversell_the_last_units(repository):
+    racers, stock = 12, 10
+
+    def redeem(_index):
+        prepared, values = prepare(repository, quantity=1, expected_reward_version=0)
+        decided = (
+            repository.commit(values["transaction_id"])
+            if prepared.state == "PREPARED"
+            else prepared
+        )
+        return decided.state
+
+    with ThreadPoolExecutor(max_workers=racers) as pool:
+        states = list(pool.map(redeem, range(racers)))
+
+    assert states.count("COMMITTED") == stock
+    assert states.count("ABORTED") == racers - stock
+    assert inventory(repository)[0] == 0
+    assert reservation_count(repository) == stock
     assert list_prepared(repository.engine) == []
 
 
