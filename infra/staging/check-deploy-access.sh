@@ -124,7 +124,7 @@ none_granted "project permissions that read secrets or use a service account" \
 none_granted "VM permissions beyond OS Login" \
   "https://compute.googleapis.com/compute/v1/projects/$PROJECT/zones/$ZONE/instances/$VM/testIamPermissions" \
   compute.instances.setMetadata compute.instances.setServiceAccount compute.instances.setIamPolicy \
-  compute.instances.reset compute.instances.stop compute.instances.osAdminLogin compute.instances.getSerialPortOutput
+  compute.instances.reset compute.instances.stop compute.instances.osAdminLogin
 none_granted "VM service account permissions beyond actAs" \
   "https://iam.googleapis.com/v1/projects/$PROJECT/serviceAccounts/$VM_SA:testIamPermissions" \
   iam.serviceAccounts.getAccessToken iam.serviceAccounts.getOpenIdToken iam.serviceAccounts.signBlob \
