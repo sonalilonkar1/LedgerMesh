@@ -96,6 +96,41 @@ def utc_now() -> str:
     return datetime.now(UTC).isoformat(timespec="milliseconds")
 
 
+# Contention scenarios (LM-035). Each aims every virtual user at one scarce resource from
+# the seed data, with almost no think time, so the redemptions really overlap. The harness
+# reports them like any run: outcomes, unresolved transactions and invariant violations.
+SCENARIOS = {
+    # user-carol can pay for exactly one coffee: many redemptions compete for one balance.
+    "balance-race": {
+        "users": 20,
+        "lm_user": "user-carol",
+        "lm_reward": "reward-coffee",
+        "think_time": "0-0.05",
+    },
+    # reward-last-unit has one unit left: many redemptions compete for the last unit.
+    "last-unit-race": {
+        "users": 20,
+        "lm_user": "user-alice",
+        "lm_reward": "reward-last-unit",
+        "think_time": "0-0.05",
+    },
+}
+DEFAULTS = {
+    "users": 10,
+    "lm_user": "user-alice",
+    "lm_reward": "reward-coffee",
+    "think_time": "0.2-0.6",
+}
+
+
+def apply_scenario(args: argparse.Namespace) -> None:
+    """Fill every option the user left out from the scenario, then from the defaults."""
+    preset = SCENARIOS.get(args.scenario, {})
+    for name, default in DEFAULTS.items():
+        if getattr(args, name) is None:
+            setattr(args, name, preset.get(name, default))
+
+
 def make_run_id(mode: str, users: int) -> str:
     stamp = datetime.now(UTC).strftime("%Y%m%dT%H%M%SZ")
     # The random suffix keeps two runs started in the same second apart.
@@ -459,15 +494,18 @@ def parse_faults(texts: list[str]) -> list[FaultSpec]:
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--mode", choices=MODES, required=True)
-    parser.add_argument("--users", type=int, default=10, help="concurrent virtual users")
+    parser.add_argument(
+        "--scenario",
+        choices=SCENARIOS,
+        help="a contention preset: " + "; ".join(f"{name}" for name in SCENARIOS),
+    )
+    parser.add_argument("--users", type=int, help="concurrent virtual users (default 10)")
     parser.add_argument("--spawn-rate", type=int, help="users started per second (default: all)")
     parser.add_argument("--run-time", default="30s", help="for example 30s or 2m")
     parser.add_argument("--settle-timeout", default="30s", help="how long to wait for results")
-    parser.add_argument("--lm-user", default="user-alice")
-    parser.add_argument("--lm-reward", default="reward-coffee")
-    parser.add_argument(
-        "--think-time", default="0.2-0.6", help="seconds each user waits, min-max (0.2-0.6)"
-    )
+    parser.add_argument("--lm-user", help="who redeems (default user-alice)")
+    parser.add_argument("--lm-reward", help="what is redeemed (default reward-coffee)")
+    parser.add_argument("--think-time", help="seconds each user waits, min-max (default 0.2-0.6)")
     parser.add_argument(
         "--fault",
         action="append",
@@ -478,6 +516,7 @@ def main() -> None:
     parser.add_argument("--out", type=Path, default=REPO_ROOT / "artifacts" / "load")
     parser.add_argument("--no-reset", action="store_true", help="skip the database reset")
     args = parser.parse_args()
+    apply_scenario(args)
 
     faults = parse_faults(args.fault)
     settle_timeout = parse_seconds(args.settle_timeout)
@@ -572,6 +611,7 @@ def main() -> None:
         "problems": problems,
         "warnings": warnings,
         "mode": args.mode,
+        "scenario": args.scenario,
         "workload": workload,
         "users": args.users,
         "spawn_rate": args.spawn_rate or args.users,

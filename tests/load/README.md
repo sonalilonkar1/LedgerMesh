@@ -195,17 +195,59 @@ LM-036.
 - A crash shows up as failed requests (`HTTP 0`). A transaction that is not final
   yet is waiting for recovery.
 
-## Fault coverage
+## Contention scenarios
 
-Covered here: Coordinator, participant and Audit Ledger crashes (`kill`), stalled
-or unresponsive services (`pause`, which clients see as timeouts), graceful stops
-(`stop`), and Kafka interruption (`kill`, `pause` or `stop` on `kafka`). Each has a
-repeatable trigger and cleanup, a `fault_id` in `faults.jsonl`, and the invariant
-check after the run; `test_each_supported_fault_is_triggered_cleaned_up_recorded_and_checked`
-covers every kind on a service and on Kafka. Races are covered by LM-045
-(`tests/integration/test_*_competing.py`).
+`--scenario` aims every virtual user at one scarce resource from the seed data, with
+almost no think time, so the redemptions really overlap:
 
-Not covered yet, tracked in #<follow-up issue>: duplicate and out-of-order event
-injection, network latency and cut connections (Toxiproxy), faults on the Saga
-workers (they run on the host, not in Compose), and a Locust scenario for
-competing redemptions.
+| Scenario | Shared resource | Meaning |
+|---|---|---|
+| `balance-race` | `user-carol`, 150 points | one balance that pays for a single coffee |
+| `last-unit-race` | `reward-last-unit`, 1 unit | one remaining unit of a reward |
+
+```bash
+uv run python -m tests.load.run --mode two_phase_commit --scenario balance-race --run-time 15s
+```
+
+Any other option still wins over the preset (`--users 50`). `run.json` records the
+scenario, how many requests were sent and how creation ended, the final outcomes, the
+transactions that never settled (stuck, deadlocked or timed out), and the LM-031
+invariant violations, which include two conflicting terminal outcomes for one
+redemption. A run with stuck transactions or a violation is invalid.
+
+These runs are expected to find problems, not to pass on every build:
+
+- [#109](https://github.com/sonalilonkar1/LedgerMesh/issues/109) (LM-057): under 2PC
+  contention, prepares waiting on a PREPARED row lock exhaust the participant's
+  connection pool. Before the fix, `--mode two_phase_commit --scenario balance-race`
+  reports unsettled `ABORT_DECIDED` transactions and a leaked prepared transaction.
+- [#108](https://github.com/sonalilonkar1/LedgerMesh/issues/108) (LM-056): the 2PC
+  Catalog votes NO on a stale quoted version, so racing redemptions of one reward
+  abort even with stock left.
+
+Neither is a dependency of this PR; their fixes are separate PRs. The deterministic,
+assertion-based race tests are LM-045 (`tests/integration/test_*_competing.py`, #88).
+
+## What is covered
+
+| Scenario | Status | Where |
+|---|---|---|
+| Crash of the Coordinator, Wallet, Catalog or Audit Ledger (`kill`) | Implemented | `faults.py` |
+| Unresponsive or timing-out service (`pause`) | Implemented | `faults.py` |
+| Graceful stop (`stop`) | Implemented | `faults.py` |
+| Kafka interruption (`kill`, `pause`, `stop` on `kafka`) | Implemented | `faults.py` |
+| Concurrent redemptions of one balance or one reward | Implemented | `--scenario` above |
+| Cleanup and recovery check after every fault, also after a failed or timed-out injection | Implemented | `faults.py` |
+| Duplicate and out-of-order Kafka events | Deferred to #NNN | |
+| Network latency and cut connections (Toxiproxy) | Deferred to #NNN | |
+| Faults on the Saga workers (they run on the host, not in Compose) | Deferred to #NNN | |
+| Tagging service logs with the `fault_id` | Deferred to LM-032/LM-036 | |
+
+Every implemented fault has a repeatable trigger and cleanup, a stable `fault_id` in
+`faults.jsonl`, a health check after cleanup, and the invariant check after the run.
+`test_each_supported_fault_is_triggered_cleaned_up_recorded_and_checked` covers every
+kind on every target.
+
+This PR delivers the load and fault harness for 2PC and Saga with the faults above and
+the contention scenarios. The deferred rows are tracked in the follow-up issue and are
+not part of what this PR claims.
