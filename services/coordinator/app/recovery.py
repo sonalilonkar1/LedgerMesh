@@ -18,6 +18,12 @@ from services.coordinator.app.two_phase_commit import TwoPhaseCommitWorkflow
 LOGGER = logging.getLogger(__name__)
 
 
+def recovery_barrier_active() -> bool:
+    """Return whether the opt-in LM-040 recovery barrier is active."""
+    barrier_file = os.environ.get("LEDGERMESH_TEST_BARRIER_FILE")
+    return bool(barrier_file and os.path.exists(barrier_file))
+
+
 def _recovery_action(status: str) -> str:
     return {
         "PREPARING": "PRESUME_ABORT",
@@ -44,6 +50,8 @@ class TwoPhaseCommitRecovery:
         return [self._view(record) for record in self.repository.list_in_doubt_2pc(self.batch_size)]
 
     def run_once(self) -> RecoveryRunResponse:
+        if recovery_barrier_active():
+            return RecoveryRunResponse(scanned=0, recovered=0, still_in_doubt=0, failed=0)
         if not self.is_leader():
             return RecoveryRunResponse(scanned=0, recovered=0, still_in_doubt=0, failed=0)
         candidates = self.repository.list_recoverable_2pc(self.batch_size)

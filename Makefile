@@ -1,4 +1,4 @@
-.PHONY: install format lint test check contracts-check contracts-compat security-scan security-deps security-secrets security-images run-coordinator run-coordinator-saga run-wallet run-wallet-saga run-catalog run-catalog-saga run-ledger run-audit-consumer run-identity identity-e2e mail-ui infra-up infra-status infra-smoke infra-logs infra-down infra-reset db-upgrade db-downgrade db-reset db-test test-2pc test-2pc-integration db-seed db-baseline db-prepared-list db-prepared-clean images-build images-check staging-images-local staging-local-env staging-local-up staging-local-verify staging-local-logs staging-local-down staging-local-reset staging-provision-dry-run metrics-invariants metrics-open etcd-smoke k8s-up k8s-smoke k8s-down
+.PHONY: install format lint test check contracts-check contracts-compat security-scan security-deps security-secrets security-images run-coordinator run-coordinator-saga run-wallet run-wallet-saga run-catalog run-catalog-saga run-ledger run-audit-consumer run-identity identity-e2e mail-ui infra-up infra-status infra-smoke infra-logs infra-down infra-reset db-upgrade db-downgrade db-reset db-test test-2pc test-2pc-integration db-seed db-baseline db-prepared-list db-prepared-clean images-build images-check staging-images-local staging-local-env staging-local-up staging-local-verify staging-local-logs staging-local-down staging-local-reset staging-provision-dry-run metrics-invariants metrics-open etcd-smoke etcd-minority-smoke k8s-up k8s-smoke k8s-down
 
 COMPOSE_FILE ?= infra/compose.yaml
 COMPOSE := docker compose -f $(COMPOSE_FILE)
@@ -112,6 +112,10 @@ infra-smoke:
 # Check that all three etcd members are healthy and joined to one cluster.
 etcd-smoke:
 	bash infra/scripts/etcd-smoke.sh
+
+# LM-040: isolate the active Coordinator and verify fail-closed leadership.
+etcd-minority-smoke:
+	bash infra/scripts/etcd-minority-smoke.sh
 
 infra-logs:
 	$(COMPOSE) logs --follow --tail=200
