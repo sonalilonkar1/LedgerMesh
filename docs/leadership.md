@@ -94,8 +94,22 @@ A cleanup trap reconnects the Wallet and the old leader if any step fails. The
 test is separate from `make check` because it changes the local Compose network
 and waits for lease expiry.
 
-Known limitation: if the leader is cut off while it holds a per-transaction
-advisory lock in the Coordinator database, that session stays open until TCP
-keepalive notices the dead peer, and the new leader cannot drive that
-transaction until then. Detaching the Wallet makes each attempt fail fast, so
-the lock is held only briefly in this test.
+The script recreates the four containers on every run, so it does not reuse
+one that an earlier run disconnected, and it makes every HTTP call from inside
+the Compose network, so it does not depend on host ports.
+
+Known limitations, found while running this test:
+
+- A Coordinator that is disconnected and reconnected comes back with a new IP,
+  so the database connections in its pool are dead. Without TCP keepalives or
+  timeouts on those connections, a thread that reuses one blocks until the
+  operating system gives up, which can take hours. In one run, the Coordinator
+  kept its lease across a short disconnect, still reported `leader=1` and
+  accepted new redemptions, but its 2PC recovery loop had stopped. Setting
+  libpq keepalives and `tcp_user_timeout` on the Coordinator's engine would
+  bound this.
+- If the leader is cut off while it holds a per-transaction advisory lock in
+  the Coordinator database, that session stays open until the database notices
+  the dead peer, and the new leader cannot drive that transaction until then.
+  Detaching the Wallet makes each attempt fail fast, so the lock is held only
+  briefly in this test.
