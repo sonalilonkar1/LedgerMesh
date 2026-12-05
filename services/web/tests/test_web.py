@@ -225,7 +225,7 @@ def test_status_and_timeline_are_returned_together(client, services):
     assert response.json() == {"redemption": REDEMPTION, "timeline": TIMELINE}
     assert [request.url.path for request in services.requests] == [
         f"/v1/redemptions/{TRANSACTION}",
-        f"/internal/v1/redemptions/{TRANSACTION}/transitions",
+        f"/v1/redemptions/{TRANSACTION}/transitions",
     ]
 
 

@@ -217,9 +217,7 @@ def redeem(
 def redemption(transaction_id: UUID, services: Services) -> dict[str, Any]:
     """The redemption's current status and its full transition timeline."""
     current = services.coordinator.call("GET", f"/v1/redemptions/{transaction_id}")
-    timeline = services.coordinator.call(
-        "GET", f"/internal/v1/redemptions/{transaction_id}/transitions"
-    )
+    timeline = services.coordinator.call("GET", f"/v1/redemptions/{transaction_id}/transitions")
     return {"redemption": current, "timeline": timeline}
 
 
