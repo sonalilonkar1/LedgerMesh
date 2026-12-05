@@ -29,14 +29,14 @@ Automatic deployment from `main` is LM-049 and the hosted smoke suite is LM-050.
 12. [GitHub `staging` environment](#12-github-staging-environment)
 13. [Teardown](#13-teardown)
 14. [Local validation](#14-local-validation)
-15. [Optional web UI](#15-optional-web-ui)
+15. [Landing page and guest demo](#15-landing-page-and-guest-demo)
 16. [Known limitations](#16-known-limitations)
 17. [Monitoring and alerting](#17-monitoring-and-alerting)
 
 ## 1. Architecture
 
 ```text
-Internet ──TCP 80/443──▶ caddy ──proxy──▶ coordinator :8000, wallet :8001, catalog :8002, audit-ledger :8003
+Internet ──TCP 80/443──▶ caddy ──proxy──▶ coordinator :8000, wallet :8001, catalog :8002, audit-ledger :8003, web :8080
         (edge: egress, Caddy only)   (internal)      │
                                          backend (internal: no egress, no ports)
                                                      │
@@ -45,7 +45,7 @@ Internet ──TCP 80/443──▶ caddy ──proxy──▶ coordinator :8000,
 ```
 
 - **Firewall:** only TCP 80 and 443 are open to the internet. TCP 22 is open only to Google's IAP range `35.235.240.0/20`. The VM uses its own VPC, `ledgermesh-staging`, not the `default` network.
-- **Containers** (`infra/staging/compose.yaml`): Kafka, four PostgreSQL databases, four APIs, four Kafka consumers and Caddy. Only Caddy has host ports. Every container has `restart: unless-stopped`, CPU and memory limits, and `json-file` logs capped at 5 × 10 MB.
+- **Containers** (`infra/staging/compose.yaml`): Kafka, four PostgreSQL databases, four APIs, four Kafka consumers, the web app (landing page and guest demo, §15) and Caddy. Only Caddy has host ports. Every container has `restart: unless-stopped`, CPU and memory limits, and `json-file` logs capped at 5 × 10 MB.
 - **Images:** `ghcr.io/sonalilonkar1/ledgermesh-<service>:<full commit sha>` ([IMAGES.md](../../infra/IMAGES.md)). The four consumers run the same images with a different command (`python -m services.<service>.app.saga_worker`, `python -m services.audit_ledger.app.event_worker`).
 - **Data** on the persistent disk:
 
@@ -60,7 +60,7 @@ Internet ──TCP 80/443──▶ caddy ──proxy──▶ coordinator :8000,
 
 ## 2. Public API
 
-Caddy (`infra/staging/Caddyfile`) forwards only these routes. Everything else, including `/internal/*`, FastAPI `/docs` and `/openapi.json`, and every participant write route (`deductions`, `refunds`, `prepare`, `commit`, `abort`, `reservations`, `releases`, `fulfillments`, `audit-events`), returns **404**.
+Caddy (`infra/staging/Caddyfile`) forwards only these routes. Everything else, including `/internal/*`, FastAPI `/docs` and `/openapi.json`, the web app's seeded-user console (`/console`, `/api/users/*`, `/api/redemptions*`), Wallet's guest-wallet creation (`/v1/guest-wallets/*`), and every participant write route (`deductions`, `refunds`, `prepare`, `commit`, `abort`, `reservations`, `releases`, `fulfillments`, `audit-events`), returns **404**.
 
 | Method and path | Forwarded to |
 |---|---|
@@ -71,6 +71,9 @@ Caddy (`infra/staging/Caddyfile`) forwards only these routes. Everything else, i
 | `GET /wallet/v1/wallets/{user_id}` | Wallet `/v1/wallets/{user_id}` |
 | `GET /catalog/v1/rewards`, `GET /catalog/v1/rewards/{reward_id}` | Catalog `/v1/rewards…` |
 | `GET /audit/v1/transactions/{transaction_id}/events` | Audit Ledger `/v1/transactions/{transaction_id}/events` |
+| `GET /`, `GET /demo`, `GET /static/{demo.js,ui.js,polling.js,styles.css}` | Web app: landing page and guest demo (§15) |
+| `POST /api/guest-sessions`, `GET` and `DELETE /api/guest-sessions/current` | Web app: start, read and end a guest session |
+| `GET /api/rewards`, `POST /api/demo/redemptions`, `GET /api/demo/redemptions/{transaction_id}` | Web app: the guest's rewards, redemptions and their status |
 
 `transaction_id` must be a hyphenated UUID; `user_id` and `reward_id` are up to 128 characters of `A-Z a-z 0-9 . _ -` and may not start with a dot. HTTP redirects to HTTPS. Requests over 64 KB are rejected.
 
@@ -297,6 +300,7 @@ Keep `caddy/` so the certificate is not requested again. `infra/scripts/seed.py`
 - The four database passwords live only in Secret Manager. `render-env.sh` reads them at deploy time with the VM's service account and writes `/etc/ledgermesh/staging.env`, mode `0600`, owned by root. It never prints them. The file is never committed, copied into a log bundle, or baked into an image.
 - No container can read the secrets itself: only Caddy is on a Docker network with internet egress, and the startup script installs a `DOCKER-USER` iptables rule that rejects container traffic to the metadata server `169.254.169.254`, so no container can obtain the VM service account's token (`stack.sh verify egress` checks both).
 - Docker passes the passwords to containers as environment variables, so anyone with root or Docker access on the VM can read them: the named admins. The deploy service account used by the GitHub workflows has neither: it can only run the deploy agent as root, and the agent deploys only commits on `main` (§12).
+- `WEB_SESSION_SECRET` signs the guest demo's session cookies. It is not in Secret Manager: `render-env.sh` generates it on the VM the first time and keeps it from the existing `staging.env` on every later render, so guest sessions survive a redeploy. To rotate it, delete its line from `/etc/ledgermesh/staging.env` and redeploy; every open guest session ends. `collect-logs` redacts it like the passwords.
 - There is no GHCR token: the packages are public. If they become private, add a secret `ledgermesh-staging-ghcr-read-token` holding a token with only `read:packages`, grant the VM service account access to it, and run `docker login ghcr.io` from it before pulling (see `infra/IMAGES.md`, "Pulling from a staging host").
 
 **Rotate a database password** (for example after it was printed by mistake):
@@ -424,13 +428,15 @@ make staging-local-reset     # deletes it
 
 It needs host ports 80 and 443 free (`LEDGERMESH_HTTP_PORT` and `LEDGERMESH_HTTPS_PORT` override them, and `stack.sh --https-port` must match). Differences from the VM: images are not `linux/amd64` on Apple silicon, TLS uses Caddy's local CA, secrets come from a file instead of Secret Manager, and there is no cloud firewall or IAP.
 
-## 15. Optional web UI
+## 15. Landing page and guest demo
 
-The web UI (`services/web`, PR #97) is not merged and staging does not depend on it. To add it after it merges:
+The web app (`services/web`, LM-051) serves the public landing page at `/` and a guest demo at `/demo`: **Try Demo** gives the visitor a temporary guest account with 1,000 demo points, and they can redeem rewards with 2PC or a Saga and watch the status timeline. See [docs/web.md](../web.md).
 
-1. Add a `web` service to `infra/staging/compose.yaml` with `profiles: ["web"]`, its published image, the `proxy` network only (internal: Caddy reaches it, it has no egress), and the same `restart`, `logging`, `deploy.resources` and `healthcheck` settings as the APIs. It must call the public API paths, not internal service URLs.
-2. Create `infra/staging/caddy.d/web.caddy` with a `handle` block for its paths, mount `./caddy.d:/etc/caddy/caddy.d:ro` into the `caddy` service, and uncomment `import /etc/caddy/caddy.d/*.caddy` in the Caddyfile. The import sits before the catch-all 404.
-3. Start it with `COMPOSE_PROFILES=web`. Update `tests/infra/test_staging_compose.py` and `test_staging_caddyfile.py` for the new service and routes.
+- **Container:** `web` runs from the Coordinator image (every image holds every service's code) with `uvicorn services.web.app.main:app` on port 8080. It is on the `proxy` network only: Caddy reaches it, and it calls the Coordinator, Wallet and Catalog by their service names. It has no database, no Kafka and no egress.
+- **Routes:** Caddy forwards only the routes in §2. The seeded-user console stays private, and Wallet's `PUT /v1/guest-wallets/{guest_id}` is reached only by the web app over `proxy`.
+- **Sessions:** a signed, HTTP-only, `Secure`, `SameSite=Lax` cookie that lasts one hour. A guest sees only their own wallet and redemptions. New sessions are limited per client IP, and redemptions per session (10 a minute, 20 in all). Caddy replaces any `X-Forwarded-For` the client sends, so the per-IP limit uses the real client address. The limits are kept in memory in the one `web` container.
+- **Guest data** expires with the session but is never deleted, because the invariant checks (LM-031) need every redemption's wallet records.
+- **Check:** `stack.sh verify health` fetches `https://<site>/` and expects the landing page.
 
 ## 16. Known limitations
 
