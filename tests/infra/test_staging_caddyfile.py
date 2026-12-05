@@ -129,6 +129,19 @@ ALLOWED = [
         "audit-ledger:8003",
         f"/v1/transactions/{UUID}/events",
     ),
+    # Public landing page and guest demo (LM-051).
+    ("GET", "/", "web:8080", "/"),
+    ("GET", "/demo", "web:8080", "/demo"),
+    ("GET", "/static/demo.js", "web:8080", "/static/demo.js"),
+    ("GET", "/static/ui.js", "web:8080", "/static/ui.js"),
+    ("GET", "/static/polling.js", "web:8080", "/static/polling.js"),
+    ("GET", "/static/styles.css", "web:8080", "/static/styles.css"),
+    ("POST", "/api/guest-sessions", "web:8080", "/api/guest-sessions"),
+    ("GET", "/api/guest-sessions/current", "web:8080", "/api/guest-sessions/current"),
+    ("DELETE", "/api/guest-sessions/current", "web:8080", "/api/guest-sessions/current"),
+    ("GET", "/api/rewards", "web:8080", "/api/rewards"),
+    ("POST", "/api/demo/redemptions", "web:8080", "/api/demo/redemptions"),
+    ("GET", f"/api/demo/redemptions/{UUID}", "web:8080", f"/api/demo/redemptions/{UUID}"),
 ]
 
 DENIED = [
@@ -183,7 +196,27 @@ DENIED = [
     ("GET", "/health/kafka"),
     ("POST", "/health"),
     ("HEAD", "/health"),
-    ("GET", "/"),
+    # The LM-011 console and its open API stay local-only (LM-051).
+    ("GET", "/console"),
+    ("GET", "/static/console.html"),
+    ("GET", "/static/app.js"),
+    ("GET", "/static/landing.html"),
+    ("GET", "/static/"),
+    ("GET", "/static/../main.py"),
+    ("GET", "/api/users/user-alice/wallet"),
+    ("POST", "/api/redemptions"),
+    ("GET", f"/api/redemptions/{UUID}"),
+    # Demo API: only the guest flow's own methods and shapes.
+    ("POST", "/"),
+    ("POST", "/demo"),
+    ("GET", "/api/guest-sessions"),
+    ("PUT", "/api/guest-sessions/current"),
+    ("POST", "/api/rewards"),
+    ("GET", "/api/demo/redemptions"),
+    ("GET", "/api/demo/redemptions/not-a-uuid"),
+    ("DELETE", f"/api/demo/redemptions/{UUID}"),
+    ("GET", "/demo/"),
+    ("GET", "/health/web"),
 ]
 
 
@@ -204,7 +237,13 @@ def test_the_last_handle_is_a_catch_all_404():
 
 def test_every_proxied_upstream_is_a_service_api():
     upstreams = {d[1] for h in HANDLES for d in h.directives if d[0] == "reverse_proxy"}
-    assert upstreams == {"coordinator:8000", "wallet:8001", "catalog:8002", "audit-ledger:8003"}
+    assert upstreams == {
+        "coordinator:8000",
+        "wallet:8001",
+        "catalog:8002",
+        "audit-ledger:8003",
+        "web:8080",  # LM-051: landing page and guest demo
+    }
 
 
 def test_no_forbidden_words_outside_comments():
