@@ -269,3 +269,119 @@ def test_saga_runs_read_the_worker_ports_and_two_phase_commit_does_not(monkeypat
     assert saga["wallet-worker"] == "http://127.0.0.1:19101/metrics"
     assert not any(name.endswith("-worker") for name in two_pc)
     assert {"coordinator-api", "wallet-api", "catalog-api", "audit-ledger-api"} <= set(two_pc)
+
+
+# --- windows, rates and recovery ---------------------------------------------------
+
+TIMED_RUN = {
+    **RUN,
+    "started_at": "2026-12-05T10:00:00+00:00",
+    "finished_at": "2026-12-05T10:00:30+00:00",
+    "settled_at": "2026-12-05T10:00:40+00:00",
+    "submissions": {"accepted": 16, "recovered_existing": 4, "rejected": 20},
+    "final_outcomes": {"COMPLETED": 15, "COMPENSATED": 5},
+    "starting_state": {"max_successful_redemptions": 100},
+    "warnings": ["every possible success was submitted before the first fault"],
+}
+
+
+def test_throughput_uses_the_load_plus_settle_window_and_offered_load_the_load_window():
+    result = summarize(TIMED_RUN, snapshot(a="x 1\n"), snapshot(a="x 2\n"), "saga")
+
+    assert result["load_seconds"] == 30 and result["settle_seconds"] == 10
+    assert result["window_seconds"] == 40 and result["window_basis"] == "load+settle"
+    assert result["throughput_success_per_second"] == 0.375  # 15 successes / 40 s
+    assert result["offered_per_second"] == pytest.approx(40 / 30, abs=1e-5)  # 40 sent / 30 s
+
+
+def test_acceptance_and_business_success_are_separate_rates():
+    result = summarize(TIMED_RUN, snapshot(a="x 1\n"), snapshot(a="x 2\n"), "saga")
+
+    assert result["attempted"] == 40 and result["accepted"] == 20
+    assert result["acceptance_rate"] == 0.5  # accepted / attempted
+    assert result["business_success_rate"] == 0.75  # 15 successes / 20 accepted
+    assert "availability" not in result
+
+
+def test_a_run_without_settled_at_falls_back_to_the_load_window_and_says_so():
+    older = {k: v for k, v in TIMED_RUN.items() if k != "settled_at"}
+
+    result = summarize(older, snapshot(a="x 1\n"), snapshot(a="x 2\n"), "saga")
+
+    assert result["window_basis"] == "load_only" and result["window_seconds"] == 30
+    assert result["settle_seconds"] is None
+
+
+def test_rates_are_none_when_nothing_was_attempted_or_accepted_not_zero():
+    empty = {**TIMED_RUN, "submissions": {}, "final_outcomes": {}}
+
+    result = summarize(empty, snapshot(a="x 1\n"), snapshot(a="x 2\n"), "saga")
+
+    assert result["acceptance_rate"] is None and result["business_success_rate"] is None
+
+
+def test_the_stock_limit_and_warnings_are_reported_with_the_results():
+    capped = {**TIMED_RUN, "final_outcomes": {"COMPLETED": 100}}
+
+    result = summarize(capped, snapshot(a="x 1\n"), snapshot(a="x 2\n"), "saga")
+
+    assert result["stock_limit"] == 100 and result["stock_limit_reached"] is True
+    assert result["warnings"] == TIMED_RUN["warnings"]
+    assert (
+        summarize(TIMED_RUN, snapshot(a="x 1\n"), snapshot(a="x 2\n"), "saga")[
+            "stock_limit_reached"
+        ]
+        is False
+    )
+
+
+FAULT_LOG = [
+    {"event": "inject", "fault_id": "f1", "ok": True, "issued_offset_seconds": 10.0},
+    {
+        "event": "cleanup",
+        "fault_id": "f1",
+        "ok": True,
+        "offset_seconds": 19.5,
+        "healthy_after_seconds": 3.5,
+        "recovered": True,
+    },
+]
+
+
+def test_outage_runs_from_the_inject_command_to_healthy_and_time_to_healthy_excludes_it():
+    result = summarize(TIMED_RUN, snapshot(a="x 1\n"), snapshot(a="x 2\n"), "saga", FAULT_LOG)
+
+    assert result["outage_seconds_avg"] == 9.5  # issued at 10.0, healthy at 19.5
+    assert result["time_to_healthy_seconds_avg"] == 3.5  # cleanup returned -> healthy
+    assert result["recovery_status"] == "ok"
+
+
+def test_a_run_without_restarts_has_no_recovery_time_rather_than_a_blank():
+    event_fault = [
+        {"event": "inject", "fault_id": "e1", "ok": True, "issued_offset_seconds": 5.0},
+        {"event": "cleanup", "fault_id": "e1", "ok": True, "offset_seconds": 6.0},
+    ]
+
+    for records in ([], event_fault):
+        result = summarize(TIMED_RUN, snapshot(a="x 1\n"), snapshot(a="x 2\n"), "saga", records)
+        assert result["recovery_status"] == "not_applicable"
+        assert result["outage_seconds_avg"] is None
+
+
+def test_a_service_that_never_recovered_is_unmeasured_not_averaged_over_the_rest():
+    log = FAULT_LOG + [
+        {"event": "inject", "fault_id": "f2", "ok": True, "issued_offset_seconds": 20.0},
+        {
+            "event": "cleanup",
+            "fault_id": "f2",
+            "ok": True,
+            "offset_seconds": 90.0,
+            "healthy_after_seconds": None,
+            "recovered": False,
+        },
+    ]
+
+    result = summarize(TIMED_RUN, snapshot(a="x 1\n"), snapshot(a="x 2\n"), "saga", log)
+
+    assert result["outage_seconds_avg"] is None
+    assert result["recovery_status"].startswith("unmeasured(1 of 2")

@@ -8,27 +8,86 @@
     {
       "name": "baseline",
       "faults": [],
-      "modes": ["two_phase_commit", "saga"]
+      "modes": [
+        "two_phase_commit",
+        "saga"
+      ]
     },
     {
       "name": "coordinator-kill",
-      "faults": ["kill:coordinator@10s+5s"],
-      "modes": ["two_phase_commit", "saga"]
+      "faults": [
+        "kill:coordinator@10s+5s"
+      ],
+      "modes": [
+        "two_phase_commit",
+        "saga"
+      ]
     },
     {
       "name": "wallet-pause",
-      "faults": ["pause:wallet@10s+5s"],
-      "modes": ["two_phase_commit", "saga"]
+      "faults": [
+        "pause:wallet@10s+5s"
+      ],
+      "modes": [
+        "two_phase_commit",
+        "saga"
+      ]
     },
     {
       "name": "catalog-stop",
-      "faults": ["stop:catalog@10s+5s"],
-      "modes": ["two_phase_commit", "saga"]
+      "faults": [
+        "stop:catalog@10s+5s"
+      ],
+      "modes": [
+        "two_phase_commit",
+        "saga"
+      ]
     },
     {
       "name": "kafka-kill",
-      "faults": ["kill:kafka@10s+5s"],
-      "modes": ["saga"]
+      "faults": [
+        "kill:kafka@10s+5s"
+      ],
+      "modes": [
+        "saga"
+      ]
+    },
+    {
+      "name": "balance-race",
+      "scenario": "balance-race",
+      "modes": [
+        "two_phase_commit",
+        "saga"
+      ]
+    },
+    {
+      "name": "last-unit-race",
+      "scenario": "last-unit-race",
+      "modes": [
+        "two_phase_commit",
+        "saga"
+      ],
+      "expect_nonzero": [
+        "compensations"
+      ]
+    },
+    {
+      "name": "duplicate-results",
+      "faults": [
+        "duplicate:wallet.results@10s+10s"
+      ],
+      "modes": [
+        "saga"
+      ]
+    },
+    {
+      "name": "reorder-commands",
+      "faults": [
+        "reorder:wallet.commands@10s+10s"
+      ],
+      "modes": [
+        "saga"
+      ]
     }
   ]
 }
