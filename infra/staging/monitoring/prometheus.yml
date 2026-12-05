@@ -1,0 +1,54 @@
+# Prometheus for hosted staging (LM-053). Same alert rules as local
+# (infra/prometheus/alerts); targets are the staging container names. Nothing
+# here is published: Prometheus is reachable only on the private network.
+
+global:
+  scrape_interval: 15s
+  evaluation_interval: 15s
+  external_labels:
+    environment: staging
+    # Staging has no Grafana; alert links go to the runbook's triage section.
+    dashboard_url: https://github.com/sonalilonkar1/LedgerMesh/blob/main/docs/runbooks/alerts.md#where-to-look
+
+rule_files:
+  - /etc/prometheus/alerts/*.yml
+
+alerting:
+  alertmanagers:
+    - static_configs:
+        - targets: ["alertmanager:9093"]
+
+scrape_configs:
+  - job_name: services
+    static_configs:
+      - targets: ["coordinator:8000"]
+        labels: { service: coordinator }
+      - targets: ["wallet:8001"]
+        labels: { service: wallet }
+      - targets: ["catalog:8002"]
+        labels: { service: catalog }
+      - targets: ["audit-ledger:8003"]
+        labels: { service: audit-ledger }
+
+  - job_name: workers
+    static_configs:
+      - targets: ["wallet-saga:9101"]
+        labels: { service: wallet }
+      - targets: ["catalog-saga:9102"]
+        labels: { service: catalog }
+      - targets: ["coordinator-saga:9103"]
+        labels: { service: coordinator }
+      - targets: ["audit-consumer:9104"]
+        labels: { service: audit-ledger }
+
+  - job_name: invariants
+    static_configs:
+      - targets: ["invariant-exporter:9105"]
+
+  - job_name: operations
+    static_configs:
+      - targets: ["ops-exporter:9106"]
+
+  - job_name: alertmanager
+    static_configs:
+      - targets: ["alertmanager:9093"]

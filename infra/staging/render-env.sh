@@ -12,6 +12,12 @@
 # --source file:<path> (local validation)
 #     Reads the same keys from a KEY=VALUE file such as infra/staging/.env.local.
 #
+# Alert delivery (LM-053) is optional: ALERT_SMTP_SMARTHOST, ALERT_SMTP_USERNAME,
+# ALERT_EMAIL_FROM, ALERT_EMAIL_CRITICAL and ALERT_EMAIL_WARNING come from instance
+# metadata (ledgermesh-alert-*), and ALERT_SMTP_PASSWORD from the secret
+# <prefix>-alert-smtp-password. When any is absent none of them is written and
+# stack.sh renders a configuration that sends nothing (and says so).
+#
 # The output (default /etc/ledgermesh/staging.env) is written atomically with
 # mode 0600, owned by root when run as root. Values are validated and never
 # printed. Docker Compose reads this file with --env-file; it is never
@@ -34,6 +40,18 @@ secret_suffix() {
     WALLET_DB_PASSWORD) echo "wallet-db-password" ;;
     CATALOG_DB_PASSWORD) echo "catalog-db-password" ;;
     AUDIT_LEDGER_DB_PASSWORD) echo "audit-ledger-db-password" ;;
+    *) return 1 ;;
+  esac
+}
+
+ALERT_KEYS=(ALERT_SMTP_SMARTHOST ALERT_SMTP_USERNAME ALERT_SMTP_PASSWORD ALERT_EMAIL_FROM ALERT_EMAIL_CRITICAL ALERT_EMAIL_WARNING)
+alert_metadata_name() {
+  case "$1" in
+    ALERT_SMTP_SMARTHOST) echo "ledgermesh-alert-smtp-smarthost" ;;
+    ALERT_SMTP_USERNAME) echo "ledgermesh-alert-smtp-username" ;;
+    ALERT_EMAIL_FROM) echo "ledgermesh-alert-email-from" ;;
+    ALERT_EMAIL_CRITICAL) echo "ledgermesh-alert-email-critical" ;;
+    ALERT_EMAIL_WARNING) echo "ledgermesh-alert-email-warning" ;;
     *) return 1 ;;
   esac
 }
@@ -79,7 +97,8 @@ read_file_source() {
     key="${line%%=*}"
     value="${line#*=}"
     case "$key" in
-      LEDGERMESH_SITE_ADDRESS | LEDGERMESH_TLS | COORDINATOR_DB_PASSWORD | WALLET_DB_PASSWORD | CATALOG_DB_PASSWORD | AUDIT_LEDGER_DB_PASSWORD)
+      LEDGERMESH_SITE_ADDRESS | LEDGERMESH_TLS | COORDINATOR_DB_PASSWORD | WALLET_DB_PASSWORD | CATALOG_DB_PASSWORD | AUDIT_LEDGER_DB_PASSWORD \
+        | ALERT_SMTP_SMARTHOST | ALERT_SMTP_USERNAME | ALERT_SMTP_PASSWORD | ALERT_EMAIL_FROM | ALERT_EMAIL_CRITICAL | ALERT_EMAIL_WARNING)
         set_value "$key" "$value" ;;
       *) die "unexpected key in $path: $key" ;;
     esac
@@ -111,6 +130,15 @@ read_gcp_source() {
   value="$(metadata_attribute ledgermesh-acme-email)" \
     || die "instance metadata ledgermesh-acme-email is missing"
   set_value LEDGERMESH_TLS "$value"
+  # Alert delivery is optional: a missing secret or attribute leaves it unset.
+  for key in "${ALERT_KEYS[@]}"; do
+    if [[ "$key" == ALERT_SMTP_PASSWORD ]]; then
+      value="$("${cmd[@]}" --secret="${SECRET_PREFIX}-alert-smtp-password" 2>/dev/null)" || value=""
+    else
+      value="$(metadata_attribute "$(alert_metadata_name "$key")" 2>/dev/null)" || value=""
+    fi
+    [[ -z "$value" ]] || set_value "$key" "$value"
+  done
 }
 
 case "$SOURCE" in
@@ -133,6 +161,27 @@ done
 valid_site "$(get_value LEDGERMESH_SITE_ADDRESS)" || die "LEDGERMESH_SITE_ADDRESS is missing or not a hostname"
 valid_tls "$(get_value LEDGERMESH_TLS)" || die "LEDGERMESH_TLS must be 'internal' or an email address"
 
+# Alert delivery is all-or-nothing: a half-configured relay would silently drop alerts.
+valid_hostport() { [[ "$1" =~ ^[A-Za-z0-9]([A-Za-z0-9.-]{0,251}[A-Za-z0-9])?:[0-9]{1,5}$ ]]; }
+valid_user() { [[ "$1" =~ ^[A-Za-z0-9._@+%-]{1,128}$ ]]; }
+valid_email() { [[ "$1" =~ ^[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}$ ]]; }
+alert_set=0
+for key in "${ALERT_KEYS[@]}"; do
+  [[ -z "$(get_value "$key")" ]] || alert_set=$((alert_set + 1))
+done
+if [[ "$alert_set" -ne 0 && "$alert_set" -ne "${#ALERT_KEYS[@]}" ]]; then
+  die "alert delivery is partly configured ($alert_set of ${#ALERT_KEYS[@]} ALERT_* values); set all or none"
+fi
+if [[ "$alert_set" -ne 0 ]]; then
+  valid_hostport "$(get_value ALERT_SMTP_SMARTHOST)" || die "ALERT_SMTP_SMARTHOST must be host:port"
+  valid_user "$(get_value ALERT_SMTP_USERNAME)" || die "ALERT_SMTP_USERNAME has unsupported characters"
+  for key in ALERT_EMAIL_FROM ALERT_EMAIL_CRITICAL ALERT_EMAIL_WARNING; do
+    valid_email "$(get_value "$key")" || die "$key must be an email address"
+  done
+  [[ "$(get_value ALERT_SMTP_PASSWORD)" =~ ^[[:print:]]{8,255}$ ]] \
+    || die "ALERT_SMTP_PASSWORD must be 8-255 printable characters on one line"
+fi
+
 out_dir="$(dirname "$OUT")"
 if [[ ! -d "$out_dir" ]]; then
   mkdir -p "$out_dir"
@@ -147,6 +196,11 @@ trap 'rm -f "$tmp"' EXIT
   for key in LEDGERMESH_SITE_ADDRESS LEDGERMESH_TLS "${PASSWORD_KEYS[@]}"; do
     printf '%s=%s\n' "$key" "$(get_value "$key")"
   done
+  if [[ "$alert_set" -ne 0 ]]; then
+    for key in "${ALERT_KEYS[@]}"; do
+      printf '%s=%s\n' "$key" "$(get_value "$key")"
+    done
+  fi
 } >"$tmp"
 chmod 0600 "$tmp"
 if [[ "$(id -u)" == "0" ]]; then

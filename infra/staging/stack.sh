@@ -11,7 +11,7 @@
 #   migrate             Run `alembic upgrade head` for the four services.
 #   topics              Run the LM-018 topic bootstrap (idempotent).
 #   verify <check>      prepared-transactions | topics | ports | egress |
-#                       db-isolation | health | workers | all
+#                       db-isolation | health | workers | alerting | all
 #   ps                  Show the containers.
 #   logs [service...]   Print recent logs (--tail, --follow).
 #   collect-logs <out.tgz>
@@ -48,6 +48,8 @@ REGISTRY="ghcr.io/sonalilonkar1"
 # The apache/kafka image runs as this UID (checked with
 # `docker run --rm --entrypoint id apache/kafka:4.4.0`); vm-startup.sh uses the same value.
 KAFKA_UID=1000
+# The prom/prometheus and prom/alertmanager images run as `nobody`.
+MONITORING_UID=65534
 
 ENV_FILE="/etc/ledgermesh/staging.env"
 DATA_DIR="/var/lib/ledgermesh"
@@ -69,6 +71,9 @@ SERVICES=(
   "audit-ledger:audit_ledger:8003:audit-ledger-db:audit_ledger:audit_ledger:LEDGERMESH_AUDIT_LEDGER_IMAGE"
 )
 WORKERS=(coordinator-saga wallet-saga catalog-saga audit-consumer)
+# Monitoring and alerting (LM-053). The exporters have no health check, like the workers.
+MONITORING_TIER=(prometheus alertmanager)
+EXPORTERS=(ops-exporter invariant-exporter)
 DATA_TIER=(kafka coordinator-db wallet-db catalog-db audit-ledger-db)
 GATEWAY_TIER=(coordinator wallet catalog audit-ledger caddy)
 PASSWORD_KEYS=(COORDINATOR_DB_PASSWORD WALLET_DB_PASSWORD CATALOG_DB_PASSWORD AUDIT_LEDGER_DB_PASSWORD)
@@ -183,11 +188,56 @@ compose() {
 
 prepare_dirs() {
   local dir
-  for dir in kafka postgres/coordinator postgres/wallet postgres/catalog postgres/audit-ledger caddy/data caddy/config; do
+  for dir in kafka postgres/coordinator postgres/wallet postgres/catalog postgres/audit-ledger caddy/data caddy/config prometheus alertmanager/config alertmanager/data; do
     mkdir -p "$DATA_DIR/$dir"
   done
   if [[ "$(id -u)" == "0" ]]; then
     chown "$KAFKA_UID:$KAFKA_UID" "$DATA_DIR/kafka"
+    # The Prometheus and Alertmanager images run as `nobody`.
+    chown -R "$MONITORING_UID:$MONITORING_UID" "$DATA_DIR/prometheus" "$DATA_DIR/alertmanager"
+  fi
+}
+
+# Render Alertmanager's config from the env file (LM-053). Alertmanager cannot
+# read environment variables, so the non-secret values are substituted into a
+# template and the SMTP password goes in its own 0600 file. Without a relay
+# the rules still evaluate but every notification is dropped; that is reported
+# loudly by `verify alerting` instead of failing the deploy.
+render_alerting() {
+  local dir="$DATA_DIR/alertmanager/config" out host user from crit warn pass tmp
+  host="$(env_value ALERT_SMTP_SMARTHOST)"
+  user="$(env_value ALERT_SMTP_USERNAME)"
+  from="$(env_value ALERT_EMAIL_FROM)"
+  crit="$(env_value ALERT_EMAIL_CRITICAL)"
+  warn="$(env_value ALERT_EMAIL_WARNING)"
+  pass="$(env_value ALERT_SMTP_PASSWORD)"
+  out="$dir/alertmanager.yml"
+  tmp="$(mktemp "$dir/.alertmanager.XXXXXX")"
+  local c=team-critical w=team-warning d=watchdog
+  if [[ -z "$host" || -z "$user" || -z "$pass" || -z "$from" || -z "$crit" || -z "$warn" ]]; then
+    echo "stack: alert delivery is NOT configured (set the ALERT_* keys; see docs/runbooks/alerts.md)" >&2
+    c=blackhole w=blackhole d=blackhole
+    host="localhost:25" user="unset" from="alerts@localhost" crit="alerts@localhost" warn="alerts@localhost"
+    pass="unset"
+    printf 'unconfigured\n' >"$dir/delivery"
+  else
+    printf 'configured\n' >"$dir/delivery"
+  fi
+  sed \
+    -e "s|@ALERT_SMTP_SMARTHOST@|$host|g" \
+    -e "s|@ALERT_SMTP_USERNAME@|$user|g" \
+    -e "s|@ALERT_EMAIL_FROM@|$from|g" \
+    -e "s|@ALERT_EMAIL_CRITICAL@|$crit|g" \
+    -e "s|@ALERT_EMAIL_WARNING@|$warn|g" \
+    -e "s|@CRITICAL_RECEIVER@|$c|g" \
+    -e "s|@WARNING_RECEIVER@|$w|g" \
+    -e "s|@WATCHDOG_RECEIVER@|$d|g" \
+    "$SCRIPT_DIR/alertmanager.yml.tmpl" >"$tmp"
+  mv -f "$tmp" "$out"
+  (umask 077 && printf '%s' "$pass" >"$dir/smtp_password")
+  chmod 0600 "$dir/smtp_password" "$out"
+  if [[ "$(id -u)" == "0" ]]; then
+    chown "$MONITORING_UID:$MONITORING_UID" "$dir/smtp_password" "$out" "$dir/delivery"
   fi
 }
 
@@ -356,13 +406,13 @@ verify_egress() {
     service="$(docker inspect -f '{{ index .Config.Labels "com.docker.compose.service" }}' "$name")"
     for network in $(docker inspect -f '{{ range $n, $c := .NetworkSettings.Networks }}{{ $n }} {{ end }}' "$name"); do
       internal="$(docker network inspect -f '{{ .Internal }}' "$network")"
-      if [[ "$internal" != "true" && "$service" != "caddy" ]]; then
-        die "$name is on network $network, which has internet egress; only caddy may be"
+      if [[ "$internal" != "true" && "$service" != "caddy" && "$service" != "alertmanager" ]]; then
+        die "$name is on network $network, which has internet egress; only caddy and alertmanager may be"
       fi
     done
   done <<<"$(project_containers)"
   [[ "$count" -gt 0 ]] || die "no containers found for project $PROJECT"
-  echo "ok  only caddy is on a network with internet egress"
+  echo "ok  only caddy and alertmanager (SMTP) are on a network with internet egress"
   for spec in "${SERVICES[@]}"; do
     service="$(field "$spec" 1)"
     compose exec -T "$service" python -c "$METADATA_PY" \
@@ -375,6 +425,13 @@ verify_egress() {
     || status=$?
   if grep -q "HTTP/" <<<"$out"; then
     die "caddy can reach the GCE metadata server (exit $status)"
+  fi
+  # Alertmanager has egress for SMTP; the same DOCKER-USER rule must block it.
+  status=0
+  out="$(compose exec -T alertmanager wget -S -T 3 -O /dev/null http://169.254.169.254/computeMetadata/v1/ 2>&1)" \
+    || status=$?
+  if grep -q "HTTP/" <<<"$out"; then
+    die "alertmanager can reach the GCE metadata server (exit $status)"
   fi
   echo "ok  no container reaches the GCE metadata server"
 }
@@ -391,7 +448,7 @@ verify_health() {
     [[ "$name" == *-run-* ]] && continue
     health="$(container_health "$name")"
     case "$service" in
-      coordinator-saga | wallet-saga | catalog-saga | audit-consumer) continue ;;
+      coordinator-saga | wallet-saga | catalog-saga | audit-consumer | ops-exporter | invariant-exporter) continue ;;
     esac
     [[ "$health" == "healthy" ]] || die "$service is $health"
     echo "ok  $service healthy"
@@ -460,6 +517,42 @@ verify_workers() {
   done
 }
 
+# Quiet readiness check for alerting (LM-050/LM-053): it reads state only and
+# never fires or silences an alert, so a deploy sends no notification.
+prom_get() { compose exec -T prometheus wget -qO- "http://127.0.0.1:9090$1"; }
+
+verify_alerting() {
+  local deadline body alert
+  compose exec -T alertmanager wget -qO- http://127.0.0.1:9093/-/ready >/dev/null \
+    || die "alertmanager is not ready"
+  echo "ok  alertmanager is ready"
+  prom_get /-/ready >/dev/null || die "prometheus is not ready"
+  echo "ok  prometheus is ready"
+  body="$(prom_get /api/v1/rules)" || die "could not read the alert rules"
+  for alert in ServiceDown Stuck2PCTransaction SagaCompensationBacklog InvariantViolation Watchdog; do
+    grep -q "\"name\":\"$alert\"" <<<"$body" || die "alert rule $alert is not loaded"
+  done
+  if grep -q '"health":"err"' <<<"$body"; then die "an alert rule failed to evaluate"; fi
+  echo "ok  alert rules are loaded and evaluating"
+  body="$(prom_get /api/v1/alertmanagers)" || die "could not read the alertmanager list"
+  grep -q "alertmanager:9093" <<<"$body" || die "prometheus does not see alertmanager"
+  echo "ok  prometheus is connected to alertmanager"
+  # Targets need a scrape or two after a restart; wait for them before failing.
+  deadline=$((SECONDS + 60))
+  while true; do
+    body="$(prom_get /api/v1/targets)" || die "could not read the scrape targets"
+    grep -q '"health":"down"' <<<"$body" || break
+    [[ $SECONDS -lt $deadline ]] || die "a scrape target is still down after 60s"
+    sleep 5
+  done
+  echo "ok  every scrape target is up"
+  if [[ "$(cat "$DATA_DIR/alertmanager/config/delivery" 2>/dev/null)" == "configured" ]]; then
+    echo "ok  alert delivery is configured"
+  else
+    echo "WARN alert delivery is NOT configured: alerts are evaluated but no notification is sent" >&2
+  fi
+}
+
 verify() {
   local check="${1:-}"
   case "$check" in
@@ -470,6 +563,7 @@ verify() {
     db-isolation) verify_db_isolation ;;
     health) verify_health ;;
     workers) verify_workers ;;
+    alerting) verify_alerting ;;
     all)
       verify_health
       verify_ports
@@ -478,8 +572,9 @@ verify() {
       verify_topics
       verify_db_isolation
       verify_workers
+      verify_alerting
       ;;
-    *) die "verify needs one of: prepared-transactions topics ports egress db-isolation health workers all" ;;
+    *) die "verify needs one of: prepared-transactions topics ports egress db-isolation health workers alerting all" ;;
   esac
 }
 
@@ -511,6 +606,13 @@ collect_logs() {
       die "redaction failed for $key; the bundle was not written"
     fi
   done
+  value="$(env_value ALERT_SMTP_PASSWORD)"
+  if [[ -n "$value" ]]; then
+    LM_REDACT="$value" find "$work" -type f -exec perl -pi -e 's/\Q$ENV{LM_REDACT}\E/[REDACTED]/g' {} +
+    if grep -rqF -- "$value" "$work"; then
+      die "redaction failed for ALERT_SMTP_PASSWORD; the bundle was not written"
+    fi
+  fi
   # COPYFILE_DISABLE stops macOS tar adding AppleDouble files; ignored on Linux.
   COPYFILE_DISABLE=1 tar -czf "$out" -C "$work" .
   echo "stack: wrote $out (passwords redacted and checked)"
@@ -534,6 +636,13 @@ case "$COMMAND" in
     # so the workers start without it; `verify workers` checks them below.
     log "starting the workers"
     compose up -d "${WORKERS[@]}"
+    log "starting monitoring and alerting"
+    render_alerting
+    compose up -d --wait --wait-timeout "$WAIT_TIMEOUT" "${MONITORING_TIER[@]}"
+    # A new release changes only the mounted rules and config, which `up` does
+    # not notice. SIGHUP reloads them without losing Prometheus's alert state.
+    compose kill -s HUP "${MONITORING_TIER[@]}"
+    compose up -d "${EXPORTERS[@]}"
     verify all
     log "stack is up and verified"
     ;;

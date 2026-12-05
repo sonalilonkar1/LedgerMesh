@@ -130,7 +130,7 @@ decision. Prepared transactions count against `max_prepared_transactions` and
 can hold locks indefinitely, so alerting on their age and count is required in
 the hosted environment. In staging, `infra/staging/stack.sh verify
 prepared-transactions` reports both and fails when the oldest is older than a
-threshold; a paging alert is still a follow-up.
+threshold. The `Stuck2PCTransaction` alert (LM-053, [runbook](../docs/runbooks/alerts.md)) watches their age continuously and emails the team.
 
 `max_prepared_transactions` is a server-wide capacity, is allocated in shared
 memory at PostgreSQL startup, and therefore requires a server restart when
