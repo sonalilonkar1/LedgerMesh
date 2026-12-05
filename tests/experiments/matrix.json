@@ -67,6 +67,7 @@
         "two_phase_commit",
         "saga"
       ],
+      "settle_timeout": "180s",
       "expect_nonzero": [
         "compensations"
       ]

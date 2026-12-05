@@ -92,6 +92,7 @@ def write_config(tmp_path, **item):
             "saga mode only",
         ),
         ({"name": "a", "modes": ["saga"], "expect_nonzero": ["latency"]}, "cannot expect"),
+        ({"name": "a", "modes": ["saga"], "settle_timeout": "soon"}, "soon"),
     ],
 )
 def test_a_bad_configuration_is_rejected_before_any_trial_runs(tmp_path, item, message):
@@ -108,6 +109,17 @@ def test_the_committed_matrix_covers_contention_and_event_faults():
     )
     assert by_name["last-unit-race"].expect_nonzero == ("compensations",)
     assert by_name["duplicate-results"].modes == ("saga",)
+
+
+def test_a_configuration_can_wait_longer_for_its_backlog_to_settle():
+    config = load_config(Path(__file__).with_name("matrix.json"))
+    by_name = {item.name: item for item in configurations(config)}
+
+    long_wait = trial_command("saga", by_name["last-unit-race"], config, Path("/out"))
+    default = trial_command("saga", by_name["baseline"], config, Path("/out"))
+
+    assert option(long_wait, "--settle-timeout") == "180s"
+    assert option(default, "--settle-timeout") == config["settle_timeout"]
 
 
 def outcome(**fields):
@@ -205,6 +217,9 @@ def test_the_manifest_ties_every_row_to_its_run_revision_settings_and_artifacts(
     assert manifest["matrix"]["settings"]["trials"] == config["trials"]
     assert manifest["label"].startswith("Preliminary:")
     assert "source" in manifest and "commit" in manifest["source"]
+    # One configuration out of the whole matrix is a partial run, and says so.
+    assert manifest["matrix"]["partial"] is True
+    assert manifest["matrix"]["configurations_run"] == [trial["configuration"]]
 
 
 def test_write_outputs_saves_results_summary_manifest_and_a_csv_without_local_paths(tmp_path):

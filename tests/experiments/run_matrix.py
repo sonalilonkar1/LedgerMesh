@@ -26,7 +26,7 @@ from pathlib import Path
 from typing import Any
 
 from tests.experiments import prometheus
-from tests.load.faults import EVENT_KINDS, FaultSpec
+from tests.load.faults import EVENT_KINDS, FaultSpec, parse_seconds
 from tests.load.run import SCENARIOS, saga_worker_ports
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -54,6 +54,9 @@ class Configuration:
     the preset or the matrix default. ``expect_nonzero`` lists counters that must
     read above zero in the modes where they apply; it is how a scenario known to
     compensate proves that compensations are really being measured.
+    ``settle_timeout`` overrides the matrix default for a configuration whose
+    backlog takes longer to drain (a contention scenario that offers thousands of
+    requests); a trial that is still unsettled at the limit stays invalid.
     """
 
     name: str
@@ -63,6 +66,7 @@ class Configuration:
     users: int | None = None
     think_time: str | None = None
     expect_nonzero: tuple[str, ...] = ()
+    settle_timeout: str | None = None
 
 
 def load_config(path: Path) -> dict[str, Any]:
@@ -82,6 +86,9 @@ def load_config(path: Path) -> dict[str, Any]:
             raise ValueError(f"unknown modes: {sorted(unknown)}")
         if item.get("scenario") is not None and item["scenario"] not in SCENARIOS:
             raise ValueError(f"{item['name']}: unknown scenario {item['scenario']!r}")
+        if item.get("settle_timeout") is not None:
+            # The harness parser is the authority on durations, as for faults.
+            parse_seconds(item["settle_timeout"])
         unexpected = set(item.get("expect_nonzero", [])) - EXPECTABLE
         if unexpected:
             raise ValueError(f"{item['name']}: cannot expect {sorted(unexpected)}")
@@ -105,6 +112,7 @@ def configurations(config: dict[str, Any]) -> list[Configuration]:
             users=item.get("users"),
             think_time=item.get("think_time"),
             expect_nonzero=tuple(item.get("expect_nonzero", [])),
+            settle_timeout=item.get("settle_timeout"),
         )
         for item in config["configurations"]
     ]
@@ -148,7 +156,7 @@ def trial_command(
             "--run-time",
             config.get("run_time", "30s"),
             "--settle-timeout",
-            config.get("settle_timeout", "60s"),
+            item.settle_timeout or config.get("settle_timeout", "60s"),
             "--out",
             str(trial_root),
         )
@@ -499,6 +507,10 @@ def build_manifest(
             "file": config_path.name,
             "sha256": hashlib.sha256(config_bytes).hexdigest(),
             "settings": {k: v for k, v in config.items() if k != "configurations"},
+            # A run limited with --only covers part of the matrix; say which part.
+            "configurations_run": sorted({r["configuration"] for r in results}),
+            "partial": {r["configuration"] for r in results}
+            != {item["name"] for item in config["configurations"]},
         },
         # Raw run directories are large and not committed. Upload them (for
         # example as a release asset or workflow artifact) and pass the link with
@@ -616,13 +628,25 @@ def main() -> int:
         "--artifacts-url",
         help="durable link to the uploaded raw run directories, recorded in manifest.json",
     )
+    parser.add_argument(
+        "--only",
+        action="append",
+        default=[],
+        metavar="CONFIGURATION",
+        help="run only this configuration (repeatable), for example to re-run one cell",
+    )
     args = parser.parse_args()
     require_safe_environment()
     config = load_config(args.config)
+    known = {item["name"] for item in config["configurations"]}
+    if unknown := sorted(set(args.only) - known):
+        parser.error(f"unknown configuration(s): {', '.join(unknown)}")
     root = args.out / datetime.now(UTC).strftime("%Y%m%dT%H%M%SZ")
     root.mkdir(parents=True, exist_ok=False)
     results: list[dict[str, Any]] = []
     for item in configurations(config):
+        if args.only and item.name not in args.only:
+            continue
         for mode in item.modes:
             for trial in range(1, config["trials"] + 1):
                 print(f"\n=== {item.name} / {mode} / trial {trial} ===", flush=True)

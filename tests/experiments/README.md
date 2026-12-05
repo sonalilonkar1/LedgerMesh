@@ -20,8 +20,10 @@ make run-audit-consumer
 ```bash
 LEDGERMESH_ENV=local uv run python -m tests.experiments.run_matrix \
   [--config tests/experiments/matrix.json] [--out artifacts/experiments] \
-  [--artifacts-url <durable link to the uploaded raw runs>]
+  [--only <configuration> ...] [--artifacts-url <durable link to the uploaded raw runs>]
 ```
+
+`--only` runs just the named configurations, for example to re-run one cell; `manifest.json` then records `partial: true` and which configurations ran.
 
 `LEDGERMESH_ENV=local` (or `test`) is required: every trial resets the databases, so the runner refuses to start without it, and the harness applies the same check to each trial.
 
@@ -36,6 +38,7 @@ The Saga workers' metrics ports come from the harness (`tests.load.run.saga_work
 | `faults` | LM-035 faults (`kill:coordinator@10s+5s`). Event faults (`duplicate:`, `reorder:`) are validated at load time and need `"modes": ["saga"]` only |
 | `scenario` | an LM-035 contention preset (`balance-race`, `last-unit-race`). It supplies its own user, reward, user count and think time, so the matrix defaults are not passed |
 | `users`, `think_time` | override the preset or the matrix default for this configuration |
+| `settle_timeout` | how long to wait for this configuration's accepted transactions to settle, instead of the matrix default. `last-unit-race` offers thousands of requests and the Saga workers need about 70 s to drain them. A trial still unsettled at the limit is invalid |
 | `expect_nonzero` | counters (`compensations`, `retries`) that must read above zero in the modes where they apply. A trial fails if one reads zero or could not be measured |
 
 `last-unit-race` expects compensations in Saga: every redemption that loses the last unit ends `COMPENSATED`, so a zero there means the metric is not being collected, not that nothing happened. Keep at least three trials per configuration.
