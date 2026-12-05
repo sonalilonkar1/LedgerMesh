@@ -11,7 +11,7 @@
 
 The table below uses `full-run` for every cell except `last-unit-race`, which comes from the re-run. In `full-run`, 2 of the 3 `last-unit-race` Saga trials did not settle within 60 s and are invalid; they are kept in that run's files and not edited. Rows are means over the valid trials of a cell.
 
-`manifest.json` ties each trial to its run ID, source commit and exact command. `artifacts_url` is empty: the raw run directories (Locust CSVs, submissions, fault logs) are not committed and are to be uploaded separately.
+`manifest.json` ties each trial to its run ID, source commit and exact command. The raw run directories (Locust CSVs, submissions, fault logs, both runs, 1.7 MB compressed) are not committed; `artifacts_url` in each manifest links to the archive: [lm036-raw.tgz](https://drive.google.com/file/d/1yhoojncF_gmmjHGyWO-zvUdeQwUQYLJd/view?usp=sharing).
 
 ## Results
 
