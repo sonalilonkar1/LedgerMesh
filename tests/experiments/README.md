@@ -35,7 +35,7 @@ The Saga workers' metrics ports come from the harness (`tests.load.run.saga_work
 
 | Field | Meaning |
 |---|---|
-| `faults` | LM-035 faults (`kill:coordinator@10s+5s`). Event faults (`duplicate:`, `reorder:`) are validated at load time and need `"modes": ["saga"]` only |
+| `faults` | LM-035 faults (`kill:coordinator@10s+5s`). They act on Docker Compose services, which are the HTTP APIs; the Saga workers run on the host and are not faulted, so a Saga trial under `kill:coordinator`, `pause:wallet` or `stop:catalog` loses only the API (`kafka` is shared by both modes). Event faults (`duplicate:`, `reorder:`) are validated at load time and need `"modes": ["saga"]` only |
 | `scenario` | an LM-035 contention preset (`balance-race`, `last-unit-race`). It supplies its own user, reward, user count and think time, so the matrix defaults are not passed |
 | `users`, `think_time` | override the preset or the matrix default for this configuration |
 | `settle_timeout` | how long to wait for this configuration's accepted transactions to settle, instead of the matrix default. `last-unit-race` offers thousands of requests and the Saga workers need about 70 s to drain them. A trial still unsettled at the limit is invalid |
