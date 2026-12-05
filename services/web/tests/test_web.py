@@ -110,8 +110,8 @@ def client(services):
 # --- User can view balance and available rewards ------------------------------------
 
 
-def test_the_page_and_its_assets_are_served(client):
-    page = client.get("/")
+def test_the_console_and_its_assets_are_served(client):
+    page = client.get("/console")
     script = client.get("/static/app.js")
 
     assert page.status_code == 200
@@ -225,7 +225,7 @@ def test_status_and_timeline_are_returned_together(client, services):
     assert response.json() == {"redemption": REDEMPTION, "timeline": TIMELINE}
     assert [request.url.path for request in services.requests] == [
         f"/v1/redemptions/{TRANSACTION}",
-        f"/internal/v1/redemptions/{TRANSACTION}/transitions",
+        f"/v1/redemptions/{TRANSACTION}/transitions",
     ]
 
 

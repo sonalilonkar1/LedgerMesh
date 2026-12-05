@@ -417,6 +417,43 @@ services:
     # edge: egress to the SMTP relay. backend: Prometheus pushes alerts here.
     networks: [backend, edge]
 
+  # ---- Web app: public landing page and guest demo (LM-051) ----
+  # Runs from the Coordinator image: every service image holds the code of
+  # every service, like the workers above. On the proxy network only: Caddy
+  # reaches it there, and it calls the APIs directly (guest wallet creation
+  # is not on the public gateway). It has no database and no egress.
+
+  web:
+    <<: *api
+    image: ${LEDGERMESH_COORDINATOR_IMAGE:?LEDGERMESH_COORDINATOR_IMAGE is required}
+    # Only Caddy can reach it (proxy is internal), so the forwarded client
+    # address is trusted for the guest rate limits.
+    command: ["python", "-m", "uvicorn", "services.web.app.main:app", "--host", "0.0.0.0", "--port", "8080", "--proxy-headers", "--forwarded-allow-ips", "*"]
+    environment:
+      SERVICE_NAME: web
+      LEDGERMESH_ENV: staging
+      COORDINATOR_URL: http://coordinator:8000
+      WALLET_URL: http://wallet:8001
+      CATALOG_URL: http://catalog:8002
+      WEB_SESSION_SECRET: ${WEB_SESSION_SECRET:?WEB_SESSION_SECRET is required}
+      WEB_COOKIE_SECURE: "true"
+    depends_on:
+      coordinator:
+        condition: service_healthy
+      wallet:
+        condition: service_healthy
+      catalog:
+        condition: service_healthy
+    healthcheck:
+      <<: *service-healthcheck
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8080/health', timeout=2)"]
+    deploy:
+      resources:
+        limits:
+          cpus: "0.5"
+          memory: 256m
+    networks: [proxy]
+
   # ---- Public HTTPS gateway: the only container with host ports ----
 
   caddy:
@@ -441,6 +478,8 @@ services:
         condition: service_healthy
       audit-ledger:
         condition: service_healthy
+      web:
+        condition: service_healthy
     healthcheck:
       # The admin API listens on localhost inside the container only.
       test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:2019/config/"]
@@ -456,15 +495,12 @@ services:
           memory: 256m
     networks: [edge, proxy]
 
-  # Optional web UI hook (PR #97, services/web, not merged): see
-  # docs/deployment/staging.md, "Optional web UI". Add it as a `web` service
-  # with `profiles: ["web"]` so it never starts unless that profile is enabled.
-
 networks:
   # No internet egress and no published ports: Kafka, databases, workers, APIs.
   backend:
     internal: true
-  # Caddy to the four APIs only; also internal, so the APIs have no egress.
+  # Caddy to the four APIs and the web app only; also internal, so nothing
+  # on it has egress.
   proxy:
     internal: true
   # Caddy only: egress for Let's Encrypt and the published ports 80/443.

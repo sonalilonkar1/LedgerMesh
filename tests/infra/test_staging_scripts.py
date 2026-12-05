@@ -32,6 +32,7 @@ PASSWORDS = {
     "AUDIT_LEDGER_DB_PASSWORD": "audit_ledger-test-pw-0123456789",  # gitleaks:allow
 }
 SHA = "0123456789abcdef0123456789abcdef01234567"
+SESSION_SECRET = "web-session-test-secret-0123456789abcdef"
 
 
 def write_env(path: Path, **overrides: str) -> Path:
@@ -73,16 +74,50 @@ def test_render_from_file_writes_a_private_file_and_prints_no_values(tmp_path):
 
     assert result.returncode == 0, result.stderr
     assert stat.S_IMODE(out.stat().st_mode) == 0o600
-    rendered = dict(
-        line.split("=", 1) for line in out.read_text().splitlines() if not line.startswith("#")
-    )
+    rendered = rendered_values(out)
+    secret = rendered.pop("WEB_SESSION_SECRET")
     assert rendered == {
         "LEDGERMESH_SITE_ADDRESS": "localhost",
         "LEDGERMESH_TLS": "internal",
         **PASSWORDS,
     }
-    for value in PASSWORDS.values():
+    for value in (*PASSWORDS.values(), secret):
         assert value not in result.stdout + result.stderr
+
+
+def rendered_values(out: Path) -> dict[str, str]:
+    return dict(
+        line.split("=", 1) for line in out.read_text().splitlines() if not line.startswith("#")
+    )
+
+
+def test_render_generates_the_guest_session_secret_once_and_keeps_it(tmp_path):
+    # LM-051: generated on the machine, then kept so guest sessions survive a redeploy.
+    source = write_env(tmp_path / "source.env")
+    out = tmp_path / "staging.env"
+
+    first = run("render-env.sh", "--source", f"file:{source}", "--out", str(out))
+    secret = rendered_values(out)["WEB_SESSION_SECRET"]
+    second = run("render-env.sh", "--source", f"file:{source}", "--out", str(out))
+
+    assert first.returncode == 0, first.stderr
+    assert second.returncode == 0, second.stderr
+    assert re.fullmatch(r"[0-9a-f]{64}", secret)
+    assert rendered_values(out)["WEB_SESSION_SECRET"] == secret
+    other = tmp_path / "other.env"
+    run("render-env.sh", "--source", f"file:{source}", "--out", str(other))
+    assert rendered_values(other)["WEB_SESSION_SECRET"] != secret
+
+
+def test_render_uses_a_given_guest_session_secret(tmp_path):
+    given = "given-guest-session-secret-0123456789abcdef"
+    source = write_env(tmp_path / "source.env", WEB_SESSION_SECRET=given)
+    out = tmp_path / "staging.env"
+
+    result = run("render-env.sh", "--source", f"file:{source}", "--out", str(out))
+
+    assert result.returncode == 0, result.stderr
+    assert rendered_values(out)["WEB_SESSION_SECRET"] == given
 
 
 def test_the_local_example_renders(tmp_path):
@@ -101,6 +136,7 @@ def test_the_local_example_renders(tmp_path):
         ({"CATALOG_DB_PASSWORD": PASSWORDS["WALLET_DB_PASSWORD"]}, "must differ"),
         ({"LEDGERMESH_TLS": "not-an-email"}, "LEDGERMESH_TLS"),
         ({"LEDGERMESH_SITE_ADDRESS": "bad host"}, "LEDGERMESH_SITE_ADDRESS"),
+        ({"WEB_SESSION_SECRET": "too-short"}, "WEB_SESSION_SECRET"),
         ({"UNEXPECTED": "x"}, "unexpected key"),
     ],
 )
@@ -155,6 +191,7 @@ print({{"ledgermesh-site-address": "34-105-1-2.sslip.io",
     assert "LEDGERMESH_TLS=ops@example.com\n" in text
     for key, value in PASSWORDS.items():
         assert f"{key}={value}\n" in text  # trailing newline from gcloud stripped
+    assert re.search(r"^WEB_SESSION_SECRET=[0-9a-f]{64}$", text, re.MULTILINE)
     calls = [json.loads(line) for line in log.read_text().splitlines()]
     # The optional alert SMTP secret is also tried; it is absent here.
     read = [a for call in calls for a in call if a.startswith("--secret=")]
@@ -221,7 +258,7 @@ def stack(tmp_path):
     bin_dir = tmp_path / "bin"
     bin_dir.mkdir()
     install(bin_dir / "docker", FAKE_DOCKER)
-    env_file = write_env(tmp_path / "staging.env")
+    env_file = write_env(tmp_path / "staging.env", WEB_SESSION_SECRET=SESSION_SECRET)
     data_dir = tmp_path / "data"
 
     def call(
@@ -243,7 +280,7 @@ def stack(tmp_path):
             *args,
             env={
                 "PATH": f"{bin_dir}{os.pathsep}{os.environ['PATH']}",
-                "FAKE_PASSWORDS": json.dumps(PASSWORDS),
+                "FAKE_PASSWORDS": json.dumps({**PASSWORDS, "WEB_SESSION_SECRET": SESSION_SECRET}),
                 "FAKE_BINDINGS": json.dumps(bindings or {}),
                 **fake,
             },
@@ -267,7 +304,7 @@ def test_collect_logs_redacts_every_password(stack, tmp_path):
         "ps.txt",
     }
     assert "[REDACTED]" in contents
-    for value in PASSWORDS.values():
+    for value in (*PASSWORDS.values(), SESSION_SECRET):
         assert value not in contents
 
 

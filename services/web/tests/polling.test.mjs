@@ -200,3 +200,21 @@ test("after the limit, Check now still works and one slow loop remains", async (
   await h.answer("COMPENSATING");
   assert.equal(h.timers.size, 1);
 });
+
+test("stop cancels the next check and ignores a late answer (LM-051)", async () => {
+  const h = harness();
+  h.poller.track("tx-1");
+  await h.answer("DEDUCTING_POINTS");
+  assert.equal(h.timers.size, 1);
+
+  h.poller.stop();
+  assert.equal(h.timers.size, 0);
+  assert.equal(h.poller.scheduled, false);
+
+  h.poller.track("tx-2");
+  h.poller.stop();
+  await h.answer("COMPLETED");
+  assert.ok(!h.events.includes("result COMPLETED"));
+  assert.ok(!h.events.includes("finish"));
+  assert.equal(h.timers.size, 0);
+});

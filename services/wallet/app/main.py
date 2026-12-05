@@ -2,7 +2,7 @@ from functools import lru_cache
 from typing import Annotated
 from uuid import UUID
 
-from fastapi import Depends, FastAPI, Header, Request
+from fastapi import Depends, FastAPI, Header, Path, Request
 from fastapi.responses import JSONResponse, Response
 from ledgermesh_messaging import (
     CorrelationMiddleware,
@@ -94,6 +94,31 @@ async def health() -> dict[str, str]:
 )
 def get_balance(user_id: str, service: WalletServiceDependency) -> WalletBalance:
     return service.get_balance(user_id)
+
+
+# A guest id is "guest-" and 32 lowercase hex digits (a UUID4 without dashes),
+# so a guest can never be given a seeded or real user's wallet.
+GuestId = Annotated[str, Path(pattern=r"^guest-[0-9a-f]{32}$")]
+
+
+@app.put(
+    "/v1/guest-wallets/{guest_id}",
+    response_model=WalletBalance,
+    status_code=201,
+    responses={200: {"model": WalletBalance}},
+    tags=["wallets"],
+)
+def create_guest_wallet(
+    guest_id: GuestId, service: WalletServiceDependency, response: Response
+) -> WalletBalance:
+    """Create a guest demo wallet (LM-051); repeating the call returns it unchanged.
+
+    Called by the web app only. It is not on the public gateway's allowlist.
+    """
+    balance, created = service.create_guest_wallet(guest_id)
+    if not created:
+        response.status_code = 200
+    return balance
 
 
 @app.post(

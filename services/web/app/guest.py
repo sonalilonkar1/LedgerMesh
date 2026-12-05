@@ -1,0 +1,214 @@
+"""Guest demo sessions for visitors who do not sign in (LM-051).
+
+"Try Demo" gives a visitor a random guest id (``guest-`` and 32 hex digits)
+and a wallet with demo points. The session lives only in a signed, HTTP-only
+cookie, so the web app keeps no session state of its own:
+
+- the cookie holds the guest id, its expiry, and the transaction ids of the
+  redemptions this session created; it is signed with HMAC-SHA256, so a
+  visitor cannot change any of them or claim another guest's id;
+- a guest can read only their own wallet and their own redemptions;
+- the session expires after ``WEB_GUEST_SESSION_SECONDS`` (an hour by default).
+  Guest records are then unreachable, but they are not deleted: the
+  cross-service invariant checks (LM-031) need every redemption's wallet
+  effects to stay in place;
+- new sessions are rate-limited per client IP, and redemptions per session and
+  in total per session, so guest data stays bounded.
+
+The rate limits are kept in memory, per process. That fits the single web
+container in staging; several replicas would each apply their own limits.
+"""
+
+from __future__ import annotations
+
+import base64
+import hashlib
+import hmac
+import json
+import logging
+import math
+import os
+import secrets
+import time
+from collections.abc import Callable
+from dataclasses import dataclass, field, replace
+from functools import lru_cache
+from threading import Lock
+from uuid import uuid4
+
+from ledgermesh_messaging.safeguards import is_local_environment
+
+logger = logging.getLogger(__name__)
+
+COOKIE_NAME = "ledgermesh_guest"
+SECRET_VARIABLE = "WEB_SESSION_SECRET"
+SECRET_MIN_LENGTH = 32
+
+
+def _int_setting(name: str, default: int) -> int:
+    value = int(os.environ.get(name, default))
+    if value <= 0:
+        raise ValueError(f"{name} must be positive")
+    return value
+
+
+@dataclass(frozen=True)
+class GuestSettings:
+    secret: bytes
+    session_seconds: int = 3600
+    max_redemptions: int = 20
+    sessions_per_ip_per_minute: int = 10
+    redemptions_per_session_per_minute: int = 10
+    secure_cookie: bool = False
+
+    @classmethod
+    def from_environment(cls) -> GuestSettings:
+        secret = os.environ.get(SECRET_VARIABLE, "")
+        if len(secret) < SECRET_MIN_LENGTH:
+            if not is_local_environment():
+                raise RuntimeError(
+                    f"{SECRET_VARIABLE} must be set to at least {SECRET_MIN_LENGTH} "
+                    "characters outside local and test environments"
+                )
+            # Local runs get a fresh secret per process: guest sessions simply
+            # end when the web app restarts.
+            secret = secrets.token_urlsafe(32)
+        return cls(
+            secret=secret.encode(),
+            session_seconds=_int_setting("WEB_GUEST_SESSION_SECONDS", 3600),
+            max_redemptions=_int_setting("WEB_GUEST_MAX_REDEMPTIONS", 20),
+            sessions_per_ip_per_minute=_int_setting("WEB_GUEST_SESSIONS_PER_IP_PER_MINUTE", 10),
+            redemptions_per_session_per_minute=_int_setting("WEB_GUEST_REDEMPTIONS_PER_MINUTE", 10),
+            secure_cookie=os.environ.get("WEB_COOKIE_SECURE", "false").lower() == "true",
+        )
+
+
+def new_guest_id() -> str:
+    return f"guest-{uuid4().hex}"
+
+
+@dataclass(frozen=True)
+class GuestSession:
+    guest_id: str
+    expires_at: int
+    transactions: tuple[str, ...] = ()
+
+    def owns(self, transaction_id: str) -> bool:
+        return transaction_id in self.transactions
+
+    def with_transaction(self, transaction_id: str) -> GuestSession:
+        if self.owns(transaction_id):
+            return self
+        return replace(self, transactions=(*self.transactions, transaction_id))
+
+
+def _b64encode(data: bytes) -> str:
+    return base64.urlsafe_b64encode(data).rstrip(b"=").decode()
+
+
+def _b64decode(text: str) -> bytes:
+    return base64.urlsafe_b64decode(text + "=" * (-len(text) % 4))
+
+
+class SessionCodec:
+    """Turns a session into a signed cookie value and back."""
+
+    def __init__(self, secret: bytes, clock: Callable[[], float] = time.time) -> None:
+        self._secret = secret
+        self._clock = clock
+
+    def _sign(self, payload: str) -> str:
+        return _b64encode(hmac.new(self._secret, payload.encode(), hashlib.sha256).digest())
+
+    def encode(self, session: GuestSession) -> str:
+        document = {"g": session.guest_id, "e": session.expires_at, "t": list(session.transactions)}
+        payload = _b64encode(json.dumps(document, separators=(",", ":")).encode())
+        return f"{payload}.{self._sign(payload)}"
+
+    def decode(self, value: str | None) -> GuestSession | None:
+        """The session in ``value``, or None if it is missing, forged or expired."""
+        if not value or value.count(".") != 1:
+            return None
+        payload, signature = value.split(".")
+        if not hmac.compare_digest(signature, self._sign(payload)):
+            return None
+        try:
+            document = json.loads(_b64decode(payload))
+            session = GuestSession(
+                guest_id=str(document["g"]),
+                expires_at=int(document["e"]),
+                transactions=tuple(str(item) for item in document["t"]),
+            )
+        except (ValueError, KeyError, TypeError):
+            return None
+        if session.expires_at <= self._clock():
+            return None
+        return session
+
+
+@dataclass
+class _Window:
+    started: float
+    count: int = 0
+
+
+@dataclass
+class RateLimiter:
+    """Fixed-window counters per key, in memory."""
+
+    limit: int
+    window_seconds: float = 60.0
+    clock: Callable[[], float] = time.monotonic
+    _windows: dict[str, _Window] = field(default_factory=dict)
+    _lock: Lock = field(default_factory=Lock)
+
+    def hit(self, key: str) -> int:
+        """Count one attempt. Returns 0 if allowed, else seconds until it may retry."""
+        now = self.clock()
+        with self._lock:
+            # Forget finished windows so the table cannot grow without bound.
+            if len(self._windows) > 10_000:
+                self._windows = {
+                    name: window
+                    for name, window in self._windows.items()
+                    if now - window.started < self.window_seconds
+                }
+            window = self._windows.get(key)
+            if window is None or now - window.started >= self.window_seconds:
+                window = self._windows[key] = _Window(started=now)
+            window.count += 1
+            if window.count <= self.limit:
+                return 0
+            return max(1, math.ceil(window.started + self.window_seconds - now))
+
+
+@dataclass
+class GuestDemo:
+    settings: GuestSettings
+    codec: SessionCodec
+    session_limiter: RateLimiter
+    redemption_limiter: RateLimiter
+    clock: Callable[[], float] = time.time
+
+    @classmethod
+    def create(cls, settings: GuestSettings) -> GuestDemo:
+        return cls(
+            settings=settings,
+            codec=SessionCodec(settings.secret),
+            session_limiter=RateLimiter(settings.sessions_per_ip_per_minute),
+            redemption_limiter=RateLimiter(settings.redemptions_per_session_per_minute),
+        )
+
+    def start(self) -> GuestSession:
+        return GuestSession(
+            guest_id=new_guest_id(),
+            expires_at=int(self.clock()) + self.settings.session_seconds,
+        )
+
+    def max_age(self, session: GuestSession) -> int:
+        return max(0, session.expires_at - int(self.clock()))
+
+
+@lru_cache
+def get_guest_demo() -> GuestDemo:
+    return GuestDemo.create(GuestSettings.from_environment())

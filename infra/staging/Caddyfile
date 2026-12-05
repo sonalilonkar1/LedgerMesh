@@ -19,6 +19,10 @@
 #   GET  /wallet/v1/wallets/{user_id}                    -> wallet /v1/wallets/{user_id}
 #   GET  /catalog/v1/rewards[/{reward_id}]               -> catalog /v1/rewards[/{reward_id}]
 #   GET  /audit/v1/transactions/{transaction_id}/events  -> audit ledger
+#   GET  /, /demo and the demo's assets                 -> web (LM-051)
+#   POST /api/guest-sessions, GET|DELETE /api/guest-sessions/current,
+#   GET  /api/rewards, POST /api/demo/redemptions,
+#   GET  /api/demo/redemptions/{transaction_id}          -> web (guest demo API)
 {
 	# The admin API stays inside the container; it is never published.
 	admin localhost:2019
@@ -140,11 +144,82 @@
 		reverse_proxy audit-ledger:8003
 	}
 
-	# ---- Optional web UI (PR #97, disabled by default) -----------------------
-	# Put a snippet in infra/staging/caddy.d/, mount that directory at
-	# /etc/caddy/caddy.d, and uncomment the next line. See
-	# docs/deployment/staging.md, "Optional web UI".
-	# import /etc/caddy/caddy.d/*.caddy
+	# ---- Web app: public landing page and guest demo (LM-051) ----------------
+	# Only the pages, assets and demo API the guest flow uses. The LM-011
+	# console (/console, /static/console.html, /static/app.js, /api/users/*,
+	# /api/redemptions*) stays local-only.
+
+	@landing_page {
+		method GET
+		path /
+	}
+	handle @landing_page {
+		reverse_proxy web:8080
+	}
+
+	@demo_page {
+		method GET
+		path /demo
+	}
+	handle @demo_page {
+		reverse_proxy web:8080
+	}
+
+	@web_assets {
+		method GET
+		path_regexp ^/static/(demo\.js|ui\.js|polling\.js|styles\.css)$
+	}
+	handle @web_assets {
+		reverse_proxy web:8080
+	}
+
+	@guest_session_start {
+		method POST
+		path /api/guest-sessions
+	}
+	handle @guest_session_start {
+		reverse_proxy web:8080
+	}
+
+	@guest_session_read {
+		method GET
+		path /api/guest-sessions/current
+	}
+	handle @guest_session_read {
+		reverse_proxy web:8080
+	}
+
+	@guest_session_end {
+		method DELETE
+		path /api/guest-sessions/current
+	}
+	handle @guest_session_end {
+		reverse_proxy web:8080
+	}
+
+	@demo_rewards {
+		method GET
+		path /api/rewards
+	}
+	handle @demo_rewards {
+		reverse_proxy web:8080
+	}
+
+	@demo_redeem {
+		method POST
+		path /api/demo/redemptions
+	}
+	handle @demo_redeem {
+		reverse_proxy web:8080
+	}
+
+	@demo_redemption {
+		method GET
+		path_regexp ^/api/demo/redemptions/[0-9a-fA-F-]{36}$
+	}
+	handle @demo_redemption {
+		reverse_proxy web:8080
+	}
 
 	# ---- Everything else ----------------------------------------------------
 
