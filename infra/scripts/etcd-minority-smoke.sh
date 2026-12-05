@@ -15,6 +15,9 @@ set -euo pipefail
 # Wallet is detached from the network, so the old leader's prepare fails fast,
 # it durably decides ABORT, and the abort cannot be delivered. The script checks
 # that ABORT_DECIDED state before it isolates the leader.
+#
+# Every HTTP call runs inside the Compose network (from the Catalog container,
+# which is never disconnected), so the test does not depend on host ports.
 
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 cd "$ROOT_DIR"
@@ -22,21 +25,26 @@ COMPOSE=(docker compose -f infra/compose.yaml)
 LEADER_KEY=/ledgermesh/coordinator/leader
 lease_ttl="${COORDINATOR_LEADER_TTL_SECONDS:-9}"
 lease_timeout=$((lease_ttl * 3 + 10))
-leader_port="${COORDINATOR_PORT:-8000}"
-follower_port="${COORDINATOR_FOLLOWER_PORT:-8004}"
-wallet_port="${WALLET_PORT:-8001}"
+WALLET=http://wallet:8001
 TERMINAL="COMPLETED COMMITTED ABORTED COMPENSATED FAILED REJECTED"
+REDEMPTION='{"user_id":"user-alice","reward_id":"reward-coffee","quantity":1,"coordination_mode":"two_phase_commit"}'
 
 NETWORK=""
+CLIENT=""
 ISOLATED=""
 WALLET_DETACHED=""
+
+fail() {
+  echo "FAIL: $*" >&2
+  exit 1
+}
+
+service_of() { docker inspect -f '{{index .Config.Labels "com.docker.compose.service"}}' "$1"; }
 
 # Reconnect with the Compose service name as an alias, as Compose does: the
 # Coordinator reaches the Wallet as http://wallet:8001.
 reconnect() {
-  local service
-  service="$(docker inspect -f '{{index .Config.Labels "com.docker.compose.service"}}' "$1")"
-  docker network connect --alias "$service" "$NETWORK" "$1"
+  docker network connect --alias "$(service_of "$1")" "$NETWORK" "$1"
 }
 
 cleanup() {
@@ -49,29 +57,54 @@ cleanup() {
 }
 trap cleanup EXIT
 
-fail() {
-  echo "FAIL: $*" >&2
-  exit 1
-}
-
 uuid() { python3 -c 'import uuid; print(uuid.uuid4())'; }
 field() { python3 -c 'import json, sys; print(json.load(sys.stdin)[sys.argv[1]])' "$1"; }
 is_terminal() { [[ " $TERMINAL " == *" $1 "* ]]; }
 
-metric() {
-  curl --fail --silent --max-time 2 "http://localhost:$1/metrics" \
-    | awk '$1 == "ledgermesh_coordinator_leader" { print $2; exit }'
+# http CONTAINER METHOD URL [BODY]: run one request inside CONTAINER and print
+# the status code on the first line and the response body after it.
+http() {
+  docker exec -i "$1" python - "${@:2}" <<'PY'
+import sys, urllib.error, urllib.request, uuid
+
+method, url = sys.argv[1], sys.argv[2]
+body = sys.argv[3].encode() if len(sys.argv) > 3 else None
+headers = {"Content-Type": "application/json", "Idempotency-Key": f"lm040-{uuid.uuid4()}"}
+request = urllib.request.Request(url, data=body, method=method, headers=headers)
+try:
+    with urllib.request.urlopen(request, timeout=5) as response:
+        code, text = response.status, response.read().decode()
+except urllib.error.HTTPError as error:
+    code, text = error.code, error.read().decode()
+except Exception:
+    code, text = 0, ""
+print(code)
+print(text)
+PY
 }
 
-status_of() {
-  curl --fail --silent --max-time 2 "http://localhost:$1/v1/redemptions/$2" | field status
+code_of() { head -n1; }
+body_of() { tail -n +2; }
+
+# GET URL from the client container, failing unless it answers 200.
+get() {
+  local response
+  response="$(http "$CLIENT" GET "$1")"
+  [[ "$(code_of <<<"$response")" == "200" ]] || return 1
+  body_of <<<"$response"
 }
+
+leader_metric() {
+  get "$1/metrics" | awk '$1 == "ledgermesh_coordinator_leader" { print $2; exit }'
+}
+
+status_of() { get "$1/v1/redemptions/$2" | field status; }
 
 redeem() {
-  curl --fail --silent -X POST "http://localhost:$1/v1/redemptions" \
-    -H 'Content-Type: application/json' -H "Idempotency-Key: lm040-$(uuid)" \
-    --data '{"user_id":"user-alice","reward_id":"reward-coffee","quantity":1,"coordination_mode":"two_phase_commit"}' \
-    | field transaction_id
+  local response
+  response="$(http "$CLIENT" POST "$1/v1/redemptions" "$REDEMPTION")"
+  [[ "$(code_of <<<"$response")" == "202" ]] || fail "redemption on $1 answered $(code_of <<<"$response")"
+  body_of <<<"$response" | field transaction_id
 }
 
 leader_token() {
@@ -81,9 +114,9 @@ leader_token() {
 }
 
 wait_terminal() {
-  local port="$1" transaction_id="$2" status=""
+  local url="$1" transaction_id="$2" status=""
   for _ in $(seq 1 60); do
-    status="$(status_of "$port" "$transaction_id" || true)"
+    status="$(status_of "$url" "$transaction_id" || true)"
     if is_terminal "$status"; then
       echo "$status"
       return
@@ -94,74 +127,47 @@ wait_terminal() {
 }
 
 terminal_transitions() {
-  curl --fail --silent "http://localhost:$1/internal/v1/redemptions/$2/transitions" \
+  get "$1/internal/v1/redemptions/$2/transitions" \
     | python3 -c "import json, sys; print(sum(row['to_status'] in '$TERMINAL'.split() for row in json.load(sys.stdin)))"
 }
 
-# Probe the isolated Coordinator from inside its own container: its published
-# port goes through the network it was removed from. Prints "<leader> <POST status>".
-probe_isolated() {
-  docker exec "$ISOLATED" python - <<'PY'
-import json, urllib.error, urllib.request, uuid
-
-leader = "missing"
-with urllib.request.urlopen("http://localhost:8000/metrics", timeout=2) as response:
-    for line in response.read().decode().splitlines():
-        if line.startswith("ledgermesh_coordinator_leader "):
-            leader = line.split()[1]
-body = json.dumps({
-    "user_id": "user-alice",
-    "reward_id": "reward-coffee",
-    "quantity": 1,
-    "coordination_mode": "two_phase_commit",
-}).encode()
-request = urllib.request.Request(
-    "http://localhost:8000/v1/redemptions",
-    data=body,
-    method="POST",
-    headers={"Content-Type": "application/json", "Idempotency-Key": f"lm040-{uuid.uuid4()}"},
-)
-try:
-    with urllib.request.urlopen(request, timeout=5) as response:
-        status = response.status
-except urllib.error.HTTPError as error:
-    status = error.code
-print(leader, status)
-PY
-}
-
 echo "== starting the Coordinators, Wallet and Catalog"
-"${COMPOSE[@]}" up -d --build --wait coordinator coordinator-follower wallet catalog
+# Fresh containers every run: a container reconnected by an earlier run has a
+# new IP, and its pooled database connections are dead (see docs/leadership.md).
+"${COMPOSE[@]}" up -d --build --wait --force-recreate coordinator coordinator-follower wallet catalog
 LEDGERMESH_ENV=local uv run --quiet python -m infra.scripts.seed seed wallet catalog
 
-LEADER_CONTAINER="$("${COMPOSE[@]}" ps -q coordinator)"
-FOLLOWER_CONTAINER="$("${COMPOSE[@]}" ps -q coordinator-follower)"
+PRIMARY="$("${COMPOSE[@]}" ps -q coordinator)"
+FOLLOWER="$("${COMPOSE[@]}" ps -q coordinator-follower)"
 WALLET_CONTAINER="$("${COMPOSE[@]}" ps -q wallet)"
-NETWORK="$(docker inspect -f '{{range $name, $_ := .NetworkSettings.Networks}}{{println $name}}{{end}}' "$LEADER_CONTAINER" | head -n1)"
+CLIENT="$("${COMPOSE[@]}" ps -q catalog)"
+NETWORK="$(docker inspect -f '{{range $name, $_ := .NetworkSettings.Networks}}{{println $name}}{{end}}' "$PRIMARY" | head -n1)"
 
-active_port=""
-for _ in $(seq 1 30); do
-  if [[ "$(metric "$leader_port" || true)" == "1.0" ]]; then
-    active_port="$leader_port" standby_port="$follower_port" active="$LEADER_CONTAINER"
+active=""
+for _ in $(seq 1 "$lease_timeout"); do
+  if [[ "$(leader_metric http://coordinator:8000 || true)" == "1.0" ]]; then
+    active="$PRIMARY" standby="$FOLLOWER"
     break
   fi
-  if [[ "$(metric "$follower_port" || true)" == "1.0" ]]; then
-    active_port="$follower_port" standby_port="$leader_port" active="$FOLLOWER_CONTAINER"
+  if [[ "$(leader_metric http://coordinator-follower:8000 || true)" == "1.0" ]]; then
+    active="$FOLLOWER" standby="$PRIMARY"
     break
   fi
   sleep 1
 done
-[[ -n "$active_port" ]] || fail "no Coordinator acquired leadership"
+[[ -n "$active" ]] || fail "no Coordinator acquired leadership"
+active_url="http://$(service_of "$active"):8000"
+standby_url="http://$(service_of "$standby"):8000"
 old_token="$(leader_token)"
-echo "active Coordinator on port $active_port, fencing token $old_token"
+echo "leader is $(service_of "$active") with fencing token $old_token"
 
 echo "== leaving a 2PC redemption decided but undelivered on the old leader"
 docker network disconnect "$NETWORK" "$WALLET_CONTAINER"
 WALLET_DETACHED="$WALLET_CONTAINER"
-inflight="$(redeem "$active_port")"
+inflight="$(redeem "$active_url")"
 held=""
 for _ in $(seq 1 30); do
-  held="$(status_of "$active_port" "$inflight" || true)"
+  held="$(status_of "$active_url" "$inflight" || true)"
   [[ "$held" == "ABORT_DECIDED" ]] && break
   is_terminal "$held" && fail "in-flight redemption finished before isolation: $held"
   sleep 1
@@ -173,6 +179,7 @@ echo "== isolating the leader from the etcd majority"
 docker network disconnect "$NETWORK" "$active"
 ISOLATED="$active"
 
+# Probed from inside the isolated container, on its loopback interface.
 isolated_leader="" isolated_post=""
 deadline=$((SECONDS + lease_timeout))
 while (( SECONDS < deadline )); do
@@ -180,7 +187,8 @@ while (( SECONDS < deadline )); do
     isolated_leader="exited"
     break
   fi
-  read -r isolated_leader isolated_post < <(probe_isolated || echo "error 0")
+  metrics="$(http "$ISOLATED" GET http://localhost:8000/metrics 2>/dev/null || true)"
+  isolated_leader="$(body_of <<<"$metrics" | awk '$1 == "ledgermesh_coordinator_leader" { print $2; exit }')"
   [[ "$isolated_leader" == "0.0" ]] && break
   sleep 1
 done
@@ -188,46 +196,44 @@ if [[ "$isolated_leader" == "exited" ]]; then
   echo "the isolated Coordinator stopped after losing its lease"
 else
   [[ "$isolated_leader" == "0.0" ]] || fail "isolated Coordinator still reports leader=$isolated_leader"
+  isolated_post="$(http "$ISOLATED" POST http://localhost:8000/v1/redemptions "$REDEMPTION" | code_of)"
   [[ "$isolated_post" == "503" ]] || fail "isolated Coordinator answered a redemption with $isolated_post, expected 503"
   echo "isolated Coordinator (still disconnected): leader=0, new redemption -> 503"
 fi
 
 for _ in $(seq 1 "$lease_timeout"); do
-  [[ "$(metric "$standby_port" || true)" == "1.0" ]] && break
+  [[ "$(leader_metric "$standby_url" || true)" == "1.0" ]] && break
   sleep 1
 done
-[[ "$(metric "$standby_port" || true)" == "1.0" ]] || fail "the follower did not take over"
+[[ "$(leader_metric "$standby_url" || true)" == "1.0" ]] || fail "the follower did not take over"
 new_token="$(leader_token)"
 (( new_token > old_token )) || fail "new fencing token $new_token is not above the old $old_token"
-echo "follower on port $standby_port is leader with fencing token $new_token"
+echo "$(service_of "$standby") is leader with fencing token $new_token"
 
 echo "== the new leader finishes the in-flight redemption"
 reconnect "$WALLET_CONTAINER"
 WALLET_DETACHED=""
-finished="$(wait_terminal "$standby_port" "$inflight")"
+finished="$(wait_terminal "$standby_url" "$inflight")"
 [[ "$finished" == "ABORTED" ]] || fail "in-flight redemption finished as $finished, expected ABORTED"
-[[ "$(terminal_transitions "$standby_port" "$inflight")" == "1" ]] \
+[[ "$(terminal_transitions "$standby_url" "$inflight")" == "1" ]] \
   || fail "in-flight redemption has more than one terminal transition"
-wallet_state="$(curl --fail --silent "http://localhost:$wallet_port/v1/transactions/$inflight" | field state)"
+wallet_state="$(get "$WALLET/v1/transactions/$inflight" | field state)"
 [[ "$wallet_state" == "ABORTED" ]] || fail "Wallet recorded $wallet_state for the in-flight redemption"
 echo "in-flight redemption ABORTED once; Wallet agrees"
 
 echo "== the new leader commits fresh work"
-fresh="$(redeem "$standby_port")"
-fresh_status="$(wait_terminal "$standby_port" "$fresh")"
+fresh="$(redeem "$standby_url")"
+fresh_status="$(wait_terminal "$standby_url" "$fresh")"
 [[ "$fresh_status" == "COMMITTED" ]] || fail "fresh redemption finished as $fresh_status, expected COMMITTED"
-[[ "$(terminal_transitions "$standby_port" "$fresh")" == "1" ]] \
+[[ "$(terminal_transitions "$standby_url" "$fresh")" == "1" ]] \
   || fail "fresh redemption has more than one terminal transition"
 echo "fresh redemption $fresh COMMITTED under token $new_token"
 
 echo "== Wallet rejects the old leader's token"
-stale_body="$(mktemp)"
-stale_code="$(curl --silent --output "$stale_body" --write-out '%{http_code}' \
-  -X POST "http://localhost:$wallet_port/v1/transactions/$(uuid)/prepare" \
-  -H 'Content-Type: application/json' \
-  --data "{\"correlation_id\":\"$(uuid)\",\"user_id\":\"user-alice\",\"points\":1,\"fencing_token\":$old_token}")"
-stale_type="$(field type <"$stale_body" || true)"
-rm -f "$stale_body"
+stale="$(http "$CLIENT" POST "$WALLET/v1/transactions/$(uuid)/prepare" \
+  "{\"correlation_id\":\"$(uuid)\",\"user_id\":\"user-alice\",\"points\":1,\"fencing_token\":$old_token}")"
+stale_code="$(code_of <<<"$stale")"
+stale_type="$(body_of <<<"$stale" | field type || true)"
 [[ "$stale_code" == "409" && "$stale_type" == "urn:ledgermesh:wallet:stale-fencing-token" ]] \
   || fail "old token $old_token got $stale_code $stale_type, expected a stale-fencing-token 409"
 echo "old token $old_token -> 409 stale-fencing-token"
@@ -237,8 +243,8 @@ reconnect "$ISOLATED"
 ISOLATED=""
 if [[ "$isolated_leader" != "exited" ]]; then
   sleep 3
-  [[ "$(metric "$active_port" || true)" == "0.0" ]] || fail "the old leader took leadership back"
-  [[ "$(metric "$standby_port" || true)" == "1.0" ]] || fail "the new leader lost leadership"
+  [[ "$(leader_metric "$active_url" || true)" == "0.0" ]] || fail "the old leader took leadership back"
+  [[ "$(leader_metric "$standby_url" || true)" == "1.0" ]] || fail "the new leader lost leadership"
 fi
 
 echo "LM-040 minority-partition smoke test passed"
