@@ -28,6 +28,7 @@ from services.catalog.app.saga import (
 )
 
 from .conftest import upgrade
+from .loop_blocking import assert_loop_stays_responsive_while_fencing_waits
 
 pytestmark = pytest.mark.database
 CONSUMER = "catalog-saga"
@@ -404,3 +405,14 @@ def test_concurrent_different_rewards_return_one_success_and_one_conflict(databa
     assert sum(inventory(catalog_db, reward_id)[0] for reward_id in ("reward-1", "reward-2")) == 18
     assert count(catalog_db, reservations) == 1
     assert count(catalog_db, catalog_saga_outcomes) == 1
+
+
+def test_fencing_check_does_not_block_the_event_loop(database_url, catalog_db):
+    # LM-036: a blocked loop wedged the worker while it held open transactions.
+    assert_loop_stays_responsive_while_fencing_waits(
+        database_url,
+        catalog_db,
+        lambda: CatalogSagaHandler(PostgresCatalogRepository(catalog_db)),
+        command(RESERVE_INVENTORY, uuid4()),
+    )
+    assert inventory(catalog_db) == (8, 1)
