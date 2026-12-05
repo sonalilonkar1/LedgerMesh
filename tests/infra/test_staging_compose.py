@@ -44,8 +44,21 @@ WORKERS = {
 }
 
 
+# Monitoring and alerting (LM-053).
+EXPORTERS = {"ops-exporter", "invariant-exporter"}
+MONITORING = {"prometheus", "alertmanager"}
+
+
 def test_stack_has_exactly_the_expected_services():
-    assert set(SERVICES) == {"kafka", "caddy", *DATABASES, *APIS, *WORKERS}
+    assert set(SERVICES) == {
+        "kafka",
+        "caddy",
+        *DATABASES,
+        *APIS,
+        *WORKERS,
+        *EXPORTERS,
+        *MONITORING,
+    }
 
 
 def test_only_caddy_publishes_host_ports_and_only_tcp_80_and_443():
@@ -72,7 +85,7 @@ def test_every_service_has_restart_logging_and_limits(name):
     assert float(limits["cpus"]) > 0
 
 
-@pytest.mark.parametrize("name", sorted(set(SERVICES) - set(WORKERS)))
+@pytest.mark.parametrize("name", sorted(set(SERVICES) - set(WORKERS) - EXPORTERS))
 def test_apis_and_infrastructure_have_health_checks(name):
     healthcheck = SERVICES[name]["healthcheck"]
     assert healthcheck["test"]
@@ -184,8 +197,13 @@ def test_only_caddy_has_egress_and_caddy_cannot_reach_data():
     # no route to the GCE metadata server and the VM service account's token.
     for name in APIS:
         assert set(SERVICES[name]["networks"]) == {"backend", "proxy"}, name
-    on_egress = [name for name, svc in SERVICES.items() if "edge" in svc.get("networks", [])]
-    assert on_egress == ["caddy"]
+    # Alertmanager is the one other container with egress: it must reach the
+    # SMTP relay. The DOCKER-USER rule below still blocks the metadata server.
+    on_egress = {name for name, svc in SERVICES.items() if "edge" in svc.get("networks", [])}
+    assert on_egress == {"caddy", "alertmanager"}
+    assert set(SERVICES["alertmanager"]["networks"]) == {"backend", "edge"}
+    for name in (*EXPORTERS, "prometheus"):
+        assert SERVICES[name]["networks"] == ["backend"], name
 
 
 def test_vm_blocks_container_traffic_to_the_metadata_server():
@@ -222,3 +240,76 @@ def test_kafka_uid_is_the_same_in_the_startup_script_and_stack_script():
     startup = pattern.findall((STAGING / "vm-startup.sh").read_text())
     stack = pattern.findall((STAGING / "stack.sh").read_text())
     assert startup == stack and len(startup) == 1
+
+
+# ---- monitoring and alerting (LM-053) -------------------------------------------------
+
+
+def test_no_monitoring_container_publishes_a_port():
+    for name in (*EXPORTERS, *MONITORING):
+        assert "ports" not in SERVICES[name], name
+
+
+def test_monitoring_images_are_pinned_and_run_unprivileged():
+    for name in MONITORING:
+        assert re.search(r":v\d+\.\d+\.\d+$", SERVICES[name]["image"]), name
+        assert SERVICES[name]["user"] == "65534:65534"
+
+
+def test_exporters_mount_the_release_read_only_and_hold_no_secrets_in_the_file():
+    for name in EXPORTERS:
+        volumes = SERVICES[name]["volumes"]
+        assert volumes and all(v.endswith(":ro") for v in volumes), name
+        environment = SERVICES[name]["environment"]
+        # Each database password comes from its required variable, never inline.
+        for key, value in environment.items():
+            if key.endswith("_DATABASE_URL"):
+                assert ":${" in value and ":?" in value, key
+
+
+def test_every_monitoring_mount_stays_inside_infra_staging():
+    # The deploy downloads only infra/staging, so nothing may mount from outside it.
+    for name in (*EXPORTERS, *MONITORING):
+        for volume in SERVICES[name].get("volumes", []):
+            source = volume.split(":")[0]
+            if source.startswith("${"):
+                continue  # the data directory
+            assert source.startswith("./") and ".." not in source, (name, volume)
+            assert (STAGING / source).exists(), (name, volume)
+
+
+def test_workers_expose_metrics_on_the_private_network():
+    for name in WORKERS:
+        assert SERVICES[name]["environment"]["LEDGERMESH_METRICS_HOST"] == "0.0.0.0"
+
+
+def test_staging_prometheus_scrapes_every_container_it_alerts_on():
+    config = yaml.safe_load((STAGING / "monitoring" / "prometheus.yml").read_text())
+    targets = {
+        target
+        for job in config["scrape_configs"]
+        for group in job["static_configs"]
+        for target in group["targets"]
+    }
+    assert {"coordinator:8000", "wallet:8001", "catalog:8002", "audit-ledger:8003"} <= targets
+    assert {
+        "wallet-saga:9101",
+        "catalog-saga:9102",
+        "coordinator-saga:9103",
+        "audit-consumer:9104",
+    } <= targets
+    assert {"invariant-exporter:9105", "ops-exporter:9106", "alertmanager:9093"} <= targets
+    assert config["global"]["external_labels"]["environment"] == "staging"
+    assert config["alerting"]["alertmanagers"][0]["static_configs"][0]["targets"] == [
+        "alertmanager:9093"
+    ]
+    # Every target is a container that exists in the stack.
+    for target in targets:
+        assert target.split(":")[0] in SERVICES, target
+
+
+def test_alertmanager_template_keeps_the_password_out_of_the_config():
+    text = (STAGING / "alertmanager.yml.tmpl").read_text()
+    assert "smtp_auth_password_file: /etc/alertmanager/smtp_password" in text
+    assert "smtp_auth_password:" not in text
+    assert "smtp_require_tls: true" in text

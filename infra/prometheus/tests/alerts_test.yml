@@ -1,0 +1,256 @@
+# promtool unit tests for infra/prometheus/alerts/ledgermesh.yml (LM-053).
+# Run: make alerts-check
+rule_files:
+  - ../alerts/ledgermesh.yml
+
+evaluation_interval: 1m
+
+tests:
+  - name: a scrape target that stops answering fires ServiceDown, then resolves
+    interval: 1m
+    external_labels:
+      environment: local
+      dashboard_url: http://localhost:3000/d/ledgermesh-comparison
+    input_series:
+      - series: 'up{job="services", service="wallet", instance="wallet:8001"}'
+        values: "1 1 0 0 0 0 1 1 1"
+    alert_rule_test:
+      - eval_time: 3m          # down since minute 2, "for: 2m" not yet satisfied
+        alertname: ServiceDown
+        exp_alerts: []
+      - eval_time: 5m
+        alertname: ServiceDown
+        exp_alerts:
+          - exp_labels:
+              severity: critical
+              owner: platform
+              job: services
+              service: wallet
+              instance: "wallet:8001"
+            exp_annotations:
+              summary: "wallet (services) is not answering scrapes"
+              description: "Prometheus could not scrape wallet:8001 for 2 minutes."
+              runbook_url: "https://github.com/sonalilonkar1/LedgerMesh/blob/main/docs/runbooks/alerts.md#servicedown"
+              dashboard_url: "http://localhost:3000/d/ledgermesh-comparison"
+      - eval_time: 8m          # recovered
+        alertname: ServiceDown
+        exp_alerts: []
+
+  - name: a PREPARED transaction older than two minutes fires Stuck2PCTransaction
+    interval: 1m
+    external_labels:
+      environment: local
+      dashboard_url: http://localhost:3000/d/ledgermesh-comparison
+    input_series:
+      - series: 'ledgermesh_2pc_oldest_prepared_age_seconds{service="wallet"}'
+        values: "0 30 150 210 270 0 0"
+    alert_rule_test:
+      - eval_time: 2m          # first sample over 120s; "for: 1m" pending
+        alertname: Stuck2PCTransaction
+        exp_alerts: []
+      - eval_time: 4m
+        alertname: Stuck2PCTransaction
+        exp_alerts:
+          - exp_labels:
+              severity: critical
+              owner: workflow
+              service: wallet
+            exp_annotations:
+              summary: "wallet has had a PREPARED transaction for 4m 30s"
+              description: >-
+                A PREPARED transaction holds row locks until the Coordinator decides. It is
+                older than 2 minutes, so the Coordinator may be down or the transaction in doubt.
+              runbook_url: "https://github.com/sonalilonkar1/LedgerMesh/blob/main/docs/runbooks/alerts.md#stuck2pctransaction"
+              dashboard_url: "http://localhost:3000/d/ledgermesh-comparison"
+      - eval_time: 6m          # decided and cleared
+        alertname: Stuck2PCTransaction
+        exp_alerts: []
+
+  - name: a growing compensation backlog fires SagaCompensationBacklog
+    interval: 1m
+    external_labels:
+      environment: local
+      dashboard_url: http://localhost:3000/d/ledgermesh-comparison
+    input_series:
+      - series: "ledgermesh_saga_oldest_compensating_age_seconds"
+        values: "0 400 400 400 400 400 400 0 0"
+      - series: "ledgermesh_saga_compensating_redemptions"
+        values: "0 3 3 3 3 3 3 0 0"
+    alert_rule_test:
+      - eval_time: 3m
+        alertname: SagaCompensationBacklog
+        exp_alerts: []
+      - eval_time: 6m
+        alertname: SagaCompensationBacklog
+        exp_alerts:
+          - exp_labels:
+              severity: critical
+              owner: workflow
+            exp_annotations:
+              summary: "Saga compensation is backed up"
+              description: >-
+                A redemption has been COMPENSATING for over 5 minutes, or more than 20 are
+                compensating at once. Funds or stock may be held.
+              runbook_url: "https://github.com/sonalilonkar1/LedgerMesh/blob/main/docs/runbooks/alerts.md#sagacompensationbacklog"
+              dashboard_url: "http://localhost:3000/d/ledgermesh-comparison"
+      - eval_time: 8m
+        alertname: SagaCompensationBacklog
+        exp_alerts: []
+
+  - name: a new dead letter fires DeadLetterGrowth and clears once the window passes
+    interval: 1m
+    external_labels:
+      environment: local
+      dashboard_url: http://localhost:3000/d/ledgermesh-comparison
+    input_series:
+      - series: 'ledgermesh_dead_letters_total{consumer="wallet-saga", reason="permanent_error"}'
+        values: "0 0 0 1 1 1 1 1 1 1 1 1 1 1 1 1 1"
+    alert_rule_test:
+      - eval_time: 5m
+        alertname: DeadLetterGrowth
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              owner: messaging
+              consumer: wallet-saga
+            exp_annotations:
+              summary: "wallet-saga dead-lettered 1 message(s) in 10 minutes"
+              description: "A message exhausted its retries or was invalid and now sits in a .dlq topic."
+              runbook_url: "https://github.com/sonalilonkar1/LedgerMesh/blob/main/docs/runbooks/alerts.md#deadlettergrowth"
+              dashboard_url: "http://localhost:3000/d/ledgermesh-comparison"
+      - eval_time: 16m
+        alertname: DeadLetterGrowth
+        exp_alerts: []
+
+  - name: a violated invariant fires InvariantViolation
+    interval: 1m
+    external_labels:
+      environment: local
+      dashboard_url: http://localhost:3000/d/ledgermesh-comparison
+    input_series:
+      - series: 'ledgermesh_invariant_violations{invariant="INV-02"}'
+        values: "0 0 2 2 2 0"
+    alert_rule_test:
+      - eval_time: 4m
+        alertname: InvariantViolation
+        exp_alerts:
+          - exp_labels:
+              severity: critical
+              owner: workflow
+              invariant: INV-02
+            exp_annotations:
+              summary: "Invariant INV-02 is violated (2 row(s))"
+              description: "The correctness checker found data that breaks a LedgerMesh invariant."
+              runbook_url: "https://github.com/sonalilonkar1/LedgerMesh/blob/main/docs/runbooks/alerts.md#invariantviolation"
+              dashboard_url: "http://localhost:3000/d/ledgermesh-comparison"
+      - eval_time: 5m
+        alertname: InvariantViolation
+        exp_alerts: []
+
+  - name: consumer lag over the threshold fires and retry groups are ignored
+    interval: 1m
+    external_labels:
+      environment: local
+      dashboard_url: http://localhost:3000/d/ledgermesh-comparison
+    input_series:
+      - series: 'ledgermesh_kafka_consumer_lag{group="wallet-saga", topic="wallet.commands"}'
+        values: "0 900 900 900 900 900 900 0"
+      - series: 'ledgermesh_kafka_consumer_lag{group="wallet-saga.retry", topic="wallet.commands.retry"}'
+        values: "900 900 900 900 900 900 900 900"
+    alert_rule_test:
+      - eval_time: 6m
+        alertname: KafkaConsumerLagHigh
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              owner: messaging
+              group: wallet-saga
+              topic: wallet.commands
+            exp_annotations:
+              summary: "Consumer group wallet-saga is 900 messages behind on wallet.commands"
+              description: "Lag stayed above 500 for 5 minutes. The consumer may be down or slow."
+              runbook_url: "https://github.com/sonalilonkar1/LedgerMesh/blob/main/docs/runbooks/alerts.md#kafkaconsumerlag"
+              dashboard_url: "http://localhost:3000/d/ledgermesh-comparison"
+
+  - name: a dependency outage fires DependencyDown
+    interval: 1m
+    external_labels:
+      environment: local
+      dashboard_url: http://localhost:3000/d/ledgermesh-comparison
+    input_series:
+      - series: 'ledgermesh_dependency_up{dependency="kafka"}'
+        values: "1 0 0 0 1"
+    alert_rule_test:
+      - eval_time: 3m
+        alertname: DependencyDown
+        exp_alerts:
+          - exp_labels:
+              severity: critical
+              owner: platform
+              dependency: kafka
+            exp_annotations:
+              summary: "Dependency kafka is unreachable"
+              description: "The operational exporter could not reach kafka for 1 minute."
+              runbook_url: "https://github.com/sonalilonkar1/LedgerMesh/blob/main/docs/runbooks/alerts.md#dependencydown"
+              dashboard_url: "http://localhost:3000/d/ledgermesh-comparison"
+
+  - name: business rejections do not trigger RedemptionFailureSpike but FAILED does
+    interval: 1m
+    external_labels:
+      environment: local
+      dashboard_url: http://localhost:3000/d/ledgermesh-comparison
+    input_series:
+      - series: 'ledgermesh_redemptions_total{mode="saga", outcome="COMPLETED"}'
+        values: "0+10x12"
+      - series: 'ledgermesh_redemptions_total{mode="saga", outcome="COMPENSATED"}'
+        values: "0+10x12"
+      - series: 'ledgermesh_redemptions_total{mode="two_phase_commit", outcome="COMMITTED"}'
+        values: "0+10x12"
+      - series: 'ledgermesh_redemptions_total{mode="two_phase_commit", outcome="FAILED"}'
+        values: "0+5x12"
+    alert_rule_test:
+      - eval_time: 12m
+        alertname: RedemptionFailureSpike
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              owner: workflow
+              mode: two_phase_commit
+            exp_annotations:
+              summary: "two_phase_commit redemptions are ending FAILED at 33.33%"
+              description: >-
+                FAILED is a system failure, not a business rejection (ABORTED and COMPENSATED are
+                expected when points or stock run out).
+              runbook_url: "https://github.com/sonalilonkar1/LedgerMesh/blob/main/docs/runbooks/alerts.md#redemptionfailurespike"
+              dashboard_url: "http://localhost:3000/d/ledgermesh-comparison"
+
+  - name: failing notifications fire AlertDeliveryFailing and the Watchdog always fires
+    interval: 1m
+    external_labels:
+      environment: local
+      dashboard_url: http://localhost:3000/d/ledgermesh-comparison
+    input_series:
+      - series: 'alertmanager_notifications_failed_total{integration="email"}'
+        values: "0+1x15"
+    alert_rule_test:
+      - eval_time: 10m
+        alertname: AlertDeliveryFailing
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              owner: platform
+              integration: email
+            exp_annotations:
+              summary: "Alertmanager cannot deliver email notifications"
+              description: "Notifications are failing, so other alerts may not reach anyone."
+              runbook_url: "https://github.com/sonalilonkar1/LedgerMesh/blob/main/docs/runbooks/alerts.md#alertdeliveryfailing"
+      - eval_time: 1m
+        alertname: Watchdog
+        exp_alerts:
+          - exp_labels:
+              severity: none
+              owner: platform
+            exp_annotations:
+              summary: "Alerting pipeline heartbeat"
+              description: "Always firing. Its absence means alerts are not being delivered."
+              runbook_url: "https://github.com/sonalilonkar1/LedgerMesh/blob/main/docs/runbooks/alerts.md#watchdog"
