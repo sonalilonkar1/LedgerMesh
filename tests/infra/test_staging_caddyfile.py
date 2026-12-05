@@ -147,6 +147,10 @@ DENIED = [
     ("POST", "/wallet/v1/wallets/user-001/refunds"),
     ("GET", "/wallet/v1/wallets/user-001/deductions"),
     ("POST", "/wallet/v1/wallets/user-001"),
+    # Guest demo wallets are created by the web app only (LM-051).
+    ("PUT", "/wallet/v1/guest-wallets/guest-0123456789abcdef0123456789abcdef"),
+    ("PUT", "/v1/guest-wallets/guest-0123456789abcdef0123456789abcdef"),
+    ("GET", "/wallet/v1/guest-wallets/guest-0123456789abcdef0123456789abcdef"),
     ("GET", f"/wallet/v1/transactions/{UUID}"),
     ("POST", f"/wallet/v1/transactions/{UUID}/prepare"),
     ("POST", f"/wallet/v1/transactions/{UUID}/commit"),
@@ -216,6 +220,7 @@ def test_no_forbidden_words_outside_comments():
         "releases",
         "fulfillments",
         "audit-events",
+        "guest-wallets",
         "kafka",
         "-db:",
         "2019",
