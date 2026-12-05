@@ -131,11 +131,17 @@ terminal_transitions() {
     | python3 -c "import json, sys; print(sum(row['to_status'] in '$TERMINAL'.split() for row in json.load(sys.stdin)))"
 }
 
+# The test seeds data, which changes it,, so keep the seed script's guard and check it before starting anything: default to local, but
+# never override a deployment value set by the caller.
+seed_env="${LEDGERMESH_ENV:-local}"
+[[ "$seed_env" == "local" || "$seed_env" == "test" ]] \
+  || fail "refusing to seed with LEDGERMESH_ENV=$seed_env; this test runs only against a local stack"
+
 echo "== starting the Coordinators, Wallet and Catalog"
 # Fresh containers every run: a container reconnected by an earlier run has a
 # new IP, and its pooled database connections are dead (see docs/leadership.md).
 "${COMPOSE[@]}" up -d --build --wait --force-recreate coordinator coordinator-follower wallet catalog
-LEDGERMESH_ENV=local uv run --quiet python -m infra.scripts.seed seed wallet catalog
+LEDGERMESH_ENV="$seed_env" uv run --quiet python -m infra.scripts.seed seed wallet catalog
 
 PRIMARY="$("${COMPOSE[@]}" ps -q coordinator)"
 FOLLOWER="$("${COMPOSE[@]}" ps -q coordinator-follower)"
