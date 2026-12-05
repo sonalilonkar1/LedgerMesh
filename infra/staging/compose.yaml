@@ -16,6 +16,10 @@
 # - Migrations and the LM-018 topic bootstrap are explicit one-off steps run by
 #   infra/staging/stack.sh before the services start (RUN_MIGRATIONS=false).
 # - The Saga workers and the audit consumer run as their own containers.
+# - Monitoring (LM-053): Prometheus, Alertmanager and two small exporters run on
+#   the private network. Alertmanager is the only container besides Caddy with
+#   egress (it must reach the SMTP relay); the VM's DOCKER-USER rule still
+#   rejects its traffic to the metadata server. Nothing here publishes a port.
 #
 # Run it through infra/staging/stack.sh, which sets the required variables.
 
@@ -246,6 +250,7 @@ services:
     command: ["python", "-m", "services.coordinator.app.saga_worker"]
     environment:
       SERVICE_NAME: coordinator-saga
+      LEDGERMESH_METRICS_HOST: "0.0.0.0"
       LEDGERMESH_ENV: staging
       DATABASE_URL: postgresql+psycopg://coordinator:${COORDINATOR_DB_PASSWORD:?COORDINATOR_DB_PASSWORD is required}@coordinator-db:5432/coordinator
       KAFKA_BOOTSTRAP_SERVERS: kafka:19092
@@ -260,6 +265,7 @@ services:
     command: ["python", "-m", "services.wallet.app.saga_worker"]
     environment:
       SERVICE_NAME: wallet-saga
+      LEDGERMESH_METRICS_HOST: "0.0.0.0"
       LEDGERMESH_ENV: staging
       DATABASE_URL: postgresql+psycopg://wallet:${WALLET_DB_PASSWORD:?WALLET_DB_PASSWORD is required}@wallet-db:5432/wallet
       KAFKA_BOOTSTRAP_SERVERS: kafka:19092
@@ -273,6 +279,7 @@ services:
     command: ["python", "-m", "services.catalog.app.saga_worker"]
     environment:
       SERVICE_NAME: catalog-saga
+      LEDGERMESH_METRICS_HOST: "0.0.0.0"
       LEDGERMESH_ENV: staging
       DATABASE_URL: postgresql+psycopg://catalog:${CATALOG_DB_PASSWORD:?CATALOG_DB_PASSWORD is required}@catalog-db:5432/catalog
       KAFKA_BOOTSTRAP_SERVERS: kafka:19092
@@ -286,12 +293,129 @@ services:
     command: ["python", "-m", "services.audit_ledger.app.event_worker"]
     environment:
       SERVICE_NAME: audit-consumer
+      LEDGERMESH_METRICS_HOST: "0.0.0.0"
       LEDGERMESH_ENV: staging
       DATABASE_URL: postgresql+psycopg://audit_ledger:${AUDIT_LEDGER_DB_PASSWORD:?AUDIT_LEDGER_DB_PASSWORD is required}@audit-ledger-db:5432/audit_ledger
       KAFKA_BOOTSTRAP_SERVERS: kafka:19092
     depends_on:
       audit-ledger:
         condition: service_healthy
+
+  # ---- Monitoring and alerting (LM-053) ----------------------------------------
+  # The images contain only services/, so the exporters run from the coordinator
+  # image with their code mounted read-only from ./monitoring/mirror. The deploy
+  # downloads only infra/staging, so that directory (and ./monitoring/alerts) is a
+  # mirror of the originals kept in step by `make staging-monitoring-sync`.
+  # They are not part of the request path.
+
+  ops-exporter:
+    image: ${LEDGERMESH_COORDINATOR_IMAGE:?LEDGERMESH_COORDINATOR_IMAGE is required}
+    restart: unless-stopped
+    init: true
+    working_dir: /opt/ops
+    command: ["python", "-m", "infra.scripts.ops_exporter", "--port", "9106", "--services", "coordinator,wallet,catalog,audit_ledger"]
+    environment:
+      PYTHONPATH: /opt/ops
+      LM_KAFKA_BOOTSTRAP: kafka:19092
+      COORDINATOR_DATABASE_URL: postgresql+psycopg://coordinator:${COORDINATOR_DB_PASSWORD:?COORDINATOR_DB_PASSWORD is required}@coordinator-db:5432/coordinator
+      WALLET_DATABASE_URL: postgresql+psycopg://wallet:${WALLET_DB_PASSWORD:?WALLET_DB_PASSWORD is required}@wallet-db:5432/wallet
+      CATALOG_DATABASE_URL: postgresql+psycopg://catalog:${CATALOG_DB_PASSWORD:?CATALOG_DB_PASSWORD is required}@catalog-db:5432/catalog
+      AUDIT_LEDGER_DATABASE_URL: postgresql+psycopg://audit_ledger:${AUDIT_LEDGER_DB_PASSWORD:?AUDIT_LEDGER_DB_PASSWORD is required}@audit-ledger-db:5432/audit_ledger
+    volumes:
+      - ./monitoring/mirror/infra:/opt/ops/infra:ro
+    depends_on:
+      kafka:
+        condition: service_healthy
+    healthcheck:
+      disable: true
+    logging: *logging
+    deploy:
+      resources:
+        limits:
+          cpus: "0.25"
+          memory: 192m
+    networks: [backend]
+
+  invariant-exporter:
+    image: ${LEDGERMESH_COORDINATOR_IMAGE:?LEDGERMESH_COORDINATOR_IMAGE is required}
+    restart: unless-stopped
+    init: true
+    working_dir: /opt/ops
+    command: ["python", "-m", "infra.scripts.invariant_exporter", "--port", "9105"]
+    environment:
+      PYTHONPATH: /opt/ops
+      COORDINATOR_DATABASE_URL: postgresql+psycopg://coordinator:${COORDINATOR_DB_PASSWORD:?COORDINATOR_DB_PASSWORD is required}@coordinator-db:5432/coordinator
+      WALLET_DATABASE_URL: postgresql+psycopg://wallet:${WALLET_DB_PASSWORD:?WALLET_DB_PASSWORD is required}@wallet-db:5432/wallet
+      CATALOG_DATABASE_URL: postgresql+psycopg://catalog:${CATALOG_DB_PASSWORD:?CATALOG_DB_PASSWORD is required}@catalog-db:5432/catalog
+      AUDIT_LEDGER_DATABASE_URL: postgresql+psycopg://audit_ledger:${AUDIT_LEDGER_DB_PASSWORD:?AUDIT_LEDGER_DB_PASSWORD is required}@audit-ledger-db:5432/audit_ledger
+    volumes:
+      - ./monitoring/mirror/infra:/opt/ops/infra:ro
+      - ./monitoring/mirror/tests:/opt/ops/tests:ro
+    depends_on:
+      coordinator-db:
+        condition: service_healthy
+    healthcheck:
+      disable: true
+    logging: *logging
+    deploy:
+      resources:
+        limits:
+          cpus: "0.25"
+          memory: 192m
+    networks: [backend]
+
+  prometheus:
+    image: prom/prometheus:v3.5.0
+    restart: unless-stopped
+    user: "65534:65534"
+    command:
+      - --config.file=/etc/prometheus/prometheus.yml
+      - --storage.tsdb.path=/prometheus
+      - --storage.tsdb.retention.time=7d
+    volumes:
+      - ./monitoring/prometheus.yml:/etc/prometheus/prometheus.yml:ro
+      - ./monitoring/alerts:/etc/prometheus/alerts:ro
+      - ${LEDGERMESH_DATA_DIR:?LEDGERMESH_DATA_DIR is required}/prometheus:/prometheus
+    healthcheck:
+      test: ["CMD", "wget", "-qO-", "http://127.0.0.1:9090/-/ready"]
+      interval: 10s
+      timeout: 3s
+      retries: 12
+      start_period: 10s
+    logging: *logging
+    deploy:
+      resources:
+        limits:
+          cpus: "0.5"
+          memory: 512m
+    networks: [backend]
+
+  alertmanager:
+    image: prom/alertmanager:v0.28.1
+    restart: unless-stopped
+    user: "65534:65534"
+    command:
+      - --config.file=/etc/alertmanager/alertmanager.yml
+      - --storage.path=/alertmanager
+    volumes:
+      # Rendered by stack.sh from the env file; the SMTP password is a separate
+      # 0600 file next to it, never part of the config.
+      - ${LEDGERMESH_DATA_DIR:?LEDGERMESH_DATA_DIR is required}/alertmanager/config:/etc/alertmanager:ro
+      - ${LEDGERMESH_DATA_DIR:?LEDGERMESH_DATA_DIR is required}/alertmanager/data:/alertmanager
+    healthcheck:
+      test: ["CMD", "wget", "-qO-", "http://127.0.0.1:9093/-/ready"]
+      interval: 10s
+      timeout: 3s
+      retries: 12
+      start_period: 10s
+    logging: *logging
+    deploy:
+      resources:
+        limits:
+          cpus: "0.25"
+          memory: 128m
+    # edge: egress to the SMTP relay. backend: Prometheus pushes alerts here.
+    networks: [backend, edge]
 
   # ---- Public HTTPS gateway: the only container with host ports ----
 

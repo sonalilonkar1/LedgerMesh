@@ -48,6 +48,9 @@ jobs:
       - name: Run non-database tests
         run: uv run pytest services libs/contracts/tests tests --ignore=tests/db -q
 
+      - name: Validate alert rules and Alertmanager config
+        run: make alerts-check
+
   migrations:
     name: Database migrations and constraints
     runs-on: ubuntu-latest

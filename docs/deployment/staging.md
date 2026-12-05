@@ -31,6 +31,7 @@ Automatic deployment from `main` is LM-049 and the hosted smoke suite is LM-050.
 14. [Local validation](#14-local-validation)
 15. [Optional web UI](#15-optional-web-ui)
 16. [Known limitations](#16-known-limitations)
+17. [Monitoring and alerting](#17-monitoring-and-alerting)
 
 ## 1. Architecture
 
@@ -438,3 +439,21 @@ The web UI (`services/web`, PR #97) is not merged and staging does not depend on
 - Prepared-transaction age and count are checked by `stack.sh verify prepared-transactions` (it fails when the oldest is older than 300 s, configurable with `--prepared-max-age`), but there is no paging alert yet (`infra/README.md` asks for one).
 - Logs stay on the VM in rotated `json-file` logs; there is no central log store. `collect-logs` produces a redacted bundle for sharing.
 - `sslip.io` is a third-party DNS service. If it is unavailable the URL does not resolve, although the VM keeps running; a team-owned domain removes that dependency (ADR-002 §6).
+
+## 17. Monitoring and alerting
+
+LM-053 adds Prometheus, Alertmanager and two exporters to the stack. Nothing publishes a port; query them from the VM. What each alert means, who owns it, how to triage, silence and test is in [docs/runbooks/alerts.md](../runbooks/alerts.md).
+
+| Container | Purpose |
+|---|---|
+| `prometheus` | scrapes the APIs, the Saga workers, the exporters and Alertmanager; evaluates the rules; keeps 7 days on `/var/lib/ledgermesh/prometheus` |
+| `alertmanager` | groups, routes and emails alerts. It is the only container besides Caddy with internet egress, because it must reach the SMTP relay; the `DOCKER-USER` rule still blocks its traffic to the metadata server |
+| `ops-exporter` | prepared-transaction age, Saga compensation backlog, Kafka lag, dependency health |
+| `invariant-exporter` | the LM-031 correctness checker, as `ledgermesh_invariant_violations` |
+
+The deploy downloads only `infra/staging`, so the rules and exporter code run from the mirror in `infra/staging/monitoring/`. After changing an original, run `make staging-monitoring-sync`; a test fails when a copy is stale.
+
+- `stack.sh up` renders Alertmanager's config from the env file (`render_alerting`) and starts the monitoring tier. With no SMTP relay configured it still evaluates every rule but sends nothing, and says so.
+- `stack.sh verify alerting` (also part of `verify all`) is a quiet readiness check: it reads state and never sends a notification.
+- Configure email delivery with the six `ALERT_*` values described in [the runbook](../runbooks/alerts.md#configure-email-delivery-in-staging).
+- `bash /opt/ledgermesh/staging/alert-drill.sh` is the controlled failure test (see the runbook).
