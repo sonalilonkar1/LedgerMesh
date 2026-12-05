@@ -88,3 +88,55 @@ button.secondary { background: #fff; color: var(--accent); border: 1px solid var
   overflow: hidden;
   clip: rect(0 0 0 0);
 }
+
+/* --- Shared additions (LM-051) --------------------------------------------- */
+
+a { color: var(--accent); }
+.breadcrumb { margin: 0 0 4px; font-size: 0.9rem; color: var(--muted); }
+.table-scroll { overflow-x: auto; }
+.balance-big { margin: 0; font-size: 1.4rem; }
+.balance-big + .muted { margin: 0; }
+#end { margin-left: auto; }
+
+a.button {
+  display: inline-block;
+  background: var(--accent);
+  color: #fff;
+  border-radius: 6px;
+  padding: 8px 16px;
+  text-decoration: none;
+  font-weight: 600;
+}
+a.button.large { padding: 12px 24px; font-size: 1.1rem; }
+a.button:focus-visible, button:focus-visible, input:focus-visible {
+  outline: 3px solid #9db5f5;
+  outline-offset: 2px;
+}
+
+button.link {
+  background: none;
+  color: var(--accent);
+  padding: 2px 0;
+  font-family: ui-monospace, monospace;
+  text-decoration: underline;
+}
+.mine { padding-left: 20px; }
+
+/* --- Landing page ----------------------------------------------------------- */
+
+.hero { padding: 32px 0 8px; }
+.hero h1 { font-size: 2.4rem; }
+.eyebrow { margin: 0 0 8px; color: var(--muted); font-size: 0.9rem; letter-spacing: 0.02em; }
+.lead { font-size: 1.15rem; line-height: 1.55; max-width: 62ch; }
+.actions { display: flex; gap: 16px; align-items: center; flex-wrap: wrap; }
+.steps li, .features li { margin: 6px 0; line-height: 1.5; }
+.compare th[scope="row"] { width: 22%; color: var(--muted); font-weight: 600; }
+.compare td { vertical-align: top; line-height: 1.45; }
+footer { margin-top: 32px; text-align: center; }
+
+@media (max-width: 600px) {
+  body { padding: 16px 12px 32px; }
+  .hero h1 { font-size: 1.9rem; }
+  .modes { flex-direction: column; gap: 8px; }
+  #end { margin-left: 0; }
+}

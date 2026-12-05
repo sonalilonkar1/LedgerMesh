@@ -158,8 +158,21 @@ async def health() -> dict[str, str]:
 
 
 @app.get("/", include_in_schema=False)
-def index() -> FileResponse:
-    return FileResponse(STATIC / "index.html")
+def landing() -> FileResponse:
+    """The public landing page (LM-051): no sign-in, no session needed."""
+    return FileResponse(STATIC / "landing.html")
+
+
+@app.get("/demo", include_in_schema=False)
+def demo_page() -> FileResponse:
+    """The guest demo (LM-051); the page starts its own guest session."""
+    return FileResponse(STATIC / "demo.html")
+
+
+@app.get("/console", include_in_schema=False)
+def console_page() -> FileResponse:
+    """The LM-011 console, which redeems as one of the seeded users."""
+    return FileResponse(STATIC / "console.html")
 
 
 # --- API for the page ---------------------------------------------------------------------

@@ -126,6 +126,11 @@ export function createPoller({
       if (!current || current.inFlight) return Promise.resolve(false);
       return run(current).then(() => true);
     },
+    /** Stop following; a response still in flight is ignored (LM-051). */
+    stop() {
+      cancelTimer();
+      current = null;
+    },
     /** Whether a status request is running right now. */
     get busy() {
       return Boolean(current && current.inFlight);

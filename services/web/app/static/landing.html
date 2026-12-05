@@ -1,0 +1,103 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>LedgerMesh: distributed rewards, two ways</title>
+    <meta
+      name="description"
+      content="LedgerMesh redeems loyalty rewards across independent services and compares Two-Phase Commit with Sagas. Try it without an account."
+    />
+    <link rel="stylesheet" href="/static/styles.css" />
+  </head>
+  <body class="landing">
+    <header class="hero">
+      <p class="eyebrow">CMPE 273 · Distributed systems project</p>
+      <h1>LedgerMesh</h1>
+      <p class="lead">
+        A loyalty-rewards system where every redemption spans independent services,
+        each with its own database. It keeps them consistent two different ways,
+        Two-Phase Commit and a Saga, so you can compare them side by side.
+      </p>
+      <p class="actions">
+        <a id="try-demo" class="button large" href="/demo">Try Demo</a>
+        <span class="muted">No account or email needed.</span>
+      </p>
+    </header>
+
+    <main>
+      <section aria-labelledby="how-heading">
+        <h2 id="how-heading">What happens when you redeem</h2>
+        <ol class="steps">
+          <li><strong>Coordinator</strong> records the request and picks the protocol.</li>
+          <li><strong>Wallet</strong> deducts your points in its own database.</li>
+          <li><strong>Catalog</strong> reserves the reward's inventory in its database.</li>
+          <li><strong>Audit Ledger</strong> keeps an append-only record of every outcome.</li>
+        </ol>
+        <p class="muted">
+          No database is shared, so a redemption is a distributed transaction: either
+          both the points and the inventory change, or neither does.
+        </p>
+      </section>
+
+      <section aria-labelledby="compare-heading">
+        <h2 id="compare-heading">Two-Phase Commit vs Saga</h2>
+        <div class="table-scroll">
+          <table class="compare">
+            <thead>
+              <tr><th scope="col"></th><th scope="col">Two-Phase Commit</th><th scope="col">Saga</th></tr>
+            </thead>
+            <tbody>
+              <tr>
+                <th scope="row">How it works</th>
+                <td>The Coordinator asks Wallet and Catalog to prepare, then tells both to commit or abort.</td>
+                <td>Each step commits on its own; Kafka events drive the next step.</td>
+              </tr>
+              <tr>
+                <th scope="row">If a step fails</th>
+                <td>Nothing was committed, so everything aborts.</td>
+                <td>Earlier steps are undone by compensations (refund, release).</td>
+              </tr>
+              <tr>
+                <th scope="row">Consistency</th>
+                <td>Atomic: no one sees a half-finished redemption.</td>
+                <td>Eventual: a refund may follow a failed reservation.</td>
+              </tr>
+              <tr>
+                <th scope="row">Cost</th>
+                <td>Holds locks while waiting, and blocks if the Coordinator is down.</td>
+                <td>No cross-service locks, but more messages and states to reason about.</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+      </section>
+
+      <section aria-labelledby="inside-heading">
+        <h2 id="inside-heading">What's inside</h2>
+        <ul class="features">
+          <li>Idempotent APIs and duplicate-safe Kafka consumers (transactional inbox and outbox)</li>
+          <li>Retries with timeouts and dead-letter topics</li>
+          <li>Optimistic concurrency for balances and inventory</li>
+          <li>Coordinator leader election on etcd, with fencing tokens</li>
+          <li>Cross-service correctness checks after every experiment</li>
+          <li>Structured logs, Prometheus metrics, Grafana and OpenTelemetry traces</li>
+        </ul>
+      </section>
+
+      <section aria-labelledby="demo-heading">
+        <h2 id="demo-heading">The guest demo</h2>
+        <p>
+          You get a private guest wallet with 1,000 points for one hour. Redeem a reward
+          with either protocol and watch each step of the transaction, from request to
+          final outcome. Your guest data is visible only to you.
+        </p>
+        <p><a class="button" href="/demo">Start the demo</a></p>
+      </section>
+    </main>
+
+    <footer class="muted">
+      <a href="https://github.com/sonalilonkar1/LedgerMesh">Source on GitHub</a>
+    </footer>
+  </body>
+</html>
