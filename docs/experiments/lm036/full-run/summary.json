@@ -1,0 +1,1062 @@
+{
+  "label": "Preliminary: 5 users, 30s runs, 3 trials per cell, one machine. Not a capacity or latency benchmark.",
+  "trials": 45,
+  "valid": false,
+  "invalid_trials": [
+    {
+      "configuration": "last-unit-race",
+      "mode": "saga",
+      "trial": 2,
+      "problems": [
+        "56 transactions never settled: {'COMPENSATING': 14, 'RESERVING_INVENTORY': 5, 'DEDUCTING_POINTS': 37}",
+        "invariant violated: INV-07: 38 redemptions remain non-terminal after the test: saga COMPENSATING=12, saga DEDUCTING_POINTS=23, saga RESERVING_INVENTORY=3"
+      ]
+    },
+    {
+      "configuration": "last-unit-race",
+      "mode": "saga",
+      "trial": 3,
+      "problems": [
+        "541 transactions never settled: {'COMPENSATING': 10, 'DEDUCTING_POINTS': 523, 'RESERVING_INVENTORY': 8}",
+        "invariant violated: INV-07: 389 redemptions remain non-terminal after the test: saga COMPENSATING=19, saga DEDUCTING_POINTS=370"
+      ]
+    }
+  ],
+  "cells": [
+    {
+      "configuration": "baseline",
+      "mode": "two_phase_commit",
+      "trials": 3,
+      "valid_trials": 3,
+      "throughput_success_per_second": {
+        "n": 3,
+        "mean": 2.917461,
+        "min": 2.893425,
+        "max": 2.945746,
+        "stdev": 0.026418
+      },
+      "acceptance_rate": {
+        "n": 3,
+        "mean": 0.996377,
+        "min": 0.98913,
+        "max": 1.0,
+        "stdev": 0.006276
+      },
+      "business_success_rate": {
+        "n": 3,
+        "mean": 1.0,
+        "min": 1.0,
+        "max": 1.0,
+        "stdev": 0.0
+      },
+      "latency_seconds_avg": {
+        "n": 3,
+        "mean": 0.137283,
+        "min": 0.1298,
+        "max": 0.151553,
+        "stdev": 0.012363
+      },
+      "outage_seconds_avg": {
+        "n": 0,
+        "mean": null,
+        "min": null,
+        "max": null,
+        "stdev": null
+      },
+      "time_to_healthy_seconds_avg": {
+        "n": 0,
+        "mean": null,
+        "min": null,
+        "max": null,
+        "stdev": null
+      },
+      "blocking_seconds_avg": {
+        "n": 3,
+        "mean": 0.034899,
+        "min": 0.033365,
+        "max": 0.036636,
+        "stdev": 0.001645
+      },
+      "retries": {
+        "n": 0,
+        "mean": null,
+        "min": null,
+        "max": null,
+        "stdev": null
+      },
+      "compensations": {
+        "n": 0,
+        "mean": null,
+        "min": null,
+        "max": null,
+        "stdev": null
+      }
+    },
+    {
+      "configuration": "baseline",
+      "mode": "saga",
+      "trials": 3,
+      "valid_trials": 3,
+      "throughput_success_per_second": {
+        "n": 3,
+        "mean": 3.156063,
+        "min": 3.10825,
+        "max": 3.201844,
+        "stdev": 0.04683
+      },
+      "acceptance_rate": {
+        "n": 3,
+        "mean": 0.996667,
+        "min": 0.99,
+        "max": 1.0,
+        "stdev": 0.005774
+      },
+      "business_success_rate": {
+        "n": 3,
+        "mean": 0.993464,
+        "min": 0.980392,
+        "max": 1.0,
+        "stdev": 0.011321
+      },
+      "latency_seconds_avg": {
+        "n": 3,
+        "mean": 0.791708,
+        "min": 0.751975,
+        "max": 0.81962,
+        "stdev": 0.035338
+      },
+      "outage_seconds_avg": {
+        "n": 0,
+        "mean": null,
+        "min": null,
+        "max": null,
+        "stdev": null
+      },
+      "time_to_healthy_seconds_avg": {
+        "n": 0,
+        "mean": null,
+        "min": null,
+        "max": null,
+        "stdev": null
+      },
+      "blocking_seconds_avg": {
+        "n": 0,
+        "mean": null,
+        "min": null,
+        "max": null,
+        "stdev": null
+      },
+      "retries": {
+        "n": 3,
+        "mean": 0.0,
+        "min": 0.0,
+        "max": 0.0,
+        "stdev": 0.0
+      },
+      "compensations": {
+        "n": 3,
+        "mean": 0.0,
+        "min": 0.0,
+        "max": 0.0,
+        "stdev": 0.0
+      }
+    },
+    {
+      "configuration": "coordinator-kill",
+      "mode": "two_phase_commit",
+      "trials": 3,
+      "valid_trials": 3,
+      "throughput_success_per_second": {
+        "n": 3,
+        "mean": 2.100232,
+        "min": 2.016982,
+        "max": 2.21131,
+        "stdev": 0.100108
+      },
+      "acceptance_rate": {
+        "n": 3,
+        "mean": 0.69822,
+        "min": 0.673684,
+        "max": 0.712644,
+        "stdev": 0.021358
+      },
+      "business_success_rate": {
+        "n": 3,
+        "mean": 1.0,
+        "min": 1.0,
+        "max": 1.0,
+        "stdev": 0.0
+      },
+      "latency_seconds_avg": {
+        "n": 3,
+        "mean": 0.405482,
+        "min": 0.153014,
+        "max": 0.670835,
+        "stdev": 0.259151
+      },
+      "outage_seconds_avg": {
+        "n": 3,
+        "mean": 8.615,
+        "min": 8.006,
+        "max": 9.298,
+        "stdev": 0.649171
+      },
+      "time_to_healthy_seconds_avg": {
+        "n": 3,
+        "mean": 2.557667,
+        "min": 2.048,
+        "max": 3.062,
+        "stdev": 0.507021
+      },
+      "blocking_seconds_avg": {
+        "n": 3,
+        "mean": 0.065189,
+        "min": 0.034303,
+        "max": 0.119666,
+        "stdev": 0.047319
+      },
+      "retries": {
+        "n": 0,
+        "mean": null,
+        "min": null,
+        "max": null,
+        "stdev": null
+      },
+      "compensations": {
+        "n": 0,
+        "mean": null,
+        "min": null,
+        "max": null,
+        "stdev": null
+      }
+    },
+    {
+      "configuration": "coordinator-kill",
+      "mode": "saga",
+      "trials": 3,
+      "valid_trials": 3,
+      "throughput_success_per_second": {
+        "n": 3,
+        "mean": 2.273266,
+        "min": 2.201238,
+        "max": 2.38656,
+        "stdev": 0.099314
+      },
+      "acceptance_rate": {
+        "n": 3,
+        "mean": 0.716561,
+        "min": 0.693069,
+        "max": 0.737864,
+        "stdev": 0.022478
+      },
+      "business_success_rate": {
+        "n": 3,
+        "mean": 1.0,
+        "min": 1.0,
+        "max": 1.0,
+        "stdev": 0.0
+      },
+      "latency_seconds_avg": {
+        "n": 3,
+        "mean": 1.283953,
+        "min": 1.129134,
+        "max": 1.40344,
+        "stdev": 0.140525
+      },
+      "outage_seconds_avg": {
+        "n": 3,
+        "mean": 8.120667,
+        "min": 8.027,
+        "max": 8.196,
+        "stdev": 0.085979
+      },
+      "time_to_healthy_seconds_avg": {
+        "n": 3,
+        "mean": 2.124667,
+        "min": 2.036,
+        "max": 2.298,
+        "stdev": 0.150124
+      },
+      "blocking_seconds_avg": {
+        "n": 0,
+        "mean": null,
+        "min": null,
+        "max": null,
+        "stdev": null
+      },
+      "retries": {
+        "n": 3,
+        "mean": 0.0,
+        "min": 0.0,
+        "max": 0.0,
+        "stdev": 0.0
+      },
+      "compensations": {
+        "n": 3,
+        "mean": 0.0,
+        "min": 0.0,
+        "max": 0.0,
+        "stdev": 0.0
+      }
+    },
+    {
+      "configuration": "wallet-pause",
+      "mode": "two_phase_commit",
+      "trials": 3,
+      "valid_trials": 3,
+      "throughput_success_per_second": {
+        "n": 3,
+        "mean": 2.399555,
+        "min": 2.30034,
+        "max": 2.466892,
+        "stdev": 0.087733
+      },
+      "acceptance_rate": {
+        "n": 3,
+        "mean": 1.0,
+        "min": 1.0,
+        "max": 1.0,
+        "stdev": 0.0
+      },
+      "business_success_rate": {
+        "n": 3,
+        "mean": 0.936661,
+        "min": 0.934211,
+        "max": 0.938272,
+        "stdev": 0.002157
+      },
+      "latency_seconds_avg": {
+        "n": 3,
+        "mean": 0.425745,
+        "min": 0.399104,
+        "max": 0.467741,
+        "stdev": 0.036805
+      },
+      "outage_seconds_avg": {
+        "n": 3,
+        "mean": 5.551333,
+        "min": 5.449,
+        "max": 5.653,
+        "stdev": 0.102002
+      },
+      "time_to_healthy_seconds_avg": {
+        "n": 3,
+        "mean": 0.064,
+        "min": 0.02,
+        "max": 0.132,
+        "stdev": 0.059733
+      },
+      "blocking_seconds_avg": {
+        "n": 3,
+        "mean": 0.0357,
+        "min": 0.029731,
+        "max": 0.04126,
+        "stdev": 0.005775
+      },
+      "retries": {
+        "n": 0,
+        "mean": null,
+        "min": null,
+        "max": null,
+        "stdev": null
+      },
+      "compensations": {
+        "n": 0,
+        "mean": null,
+        "min": null,
+        "max": null,
+        "stdev": null
+      }
+    },
+    {
+      "configuration": "wallet-pause",
+      "mode": "saga",
+      "trials": 3,
+      "valid_trials": 3,
+      "throughput_success_per_second": {
+        "n": 3,
+        "mean": 2.996642,
+        "min": 2.622184,
+        "max": 3.213368,
+        "stdev": 0.325629
+      },
+      "acceptance_rate": {
+        "n": 3,
+        "mean": 0.996032,
+        "min": 0.988095,
+        "max": 1.0,
+        "stdev": 0.006873
+      },
+      "business_success_rate": {
+        "n": 3,
+        "mean": 0.986928,
+        "min": 0.980392,
+        "max": 1.0,
+        "stdev": 0.011321
+      },
+      "latency_seconds_avg": {
+        "n": 3,
+        "mean": 0.995688,
+        "min": 0.809167,
+        "max": 1.3186,
+        "stdev": 0.280771
+      },
+      "outage_seconds_avg": {
+        "n": 3,
+        "mean": 5.593333,
+        "min": 5.532,
+        "max": 5.696,
+        "stdev": 0.089473
+      },
+      "time_to_healthy_seconds_avg": {
+        "n": 3,
+        "mean": 0.006,
+        "min": 0.005,
+        "max": 0.007,
+        "stdev": 0.001
+      },
+      "blocking_seconds_avg": {
+        "n": 0,
+        "mean": null,
+        "min": null,
+        "max": null,
+        "stdev": null
+      },
+      "retries": {
+        "n": 3,
+        "mean": 0.0,
+        "min": 0.0,
+        "max": 0.0,
+        "stdev": 0.0
+      },
+      "compensations": {
+        "n": 3,
+        "mean": 0.0,
+        "min": 0.0,
+        "max": 0.0,
+        "stdev": 0.0
+      }
+    },
+    {
+      "configuration": "catalog-stop",
+      "mode": "two_phase_commit",
+      "trials": 3,
+      "valid_trials": 3,
+      "throughput_success_per_second": {
+        "n": 3,
+        "mean": 2.154562,
+        "min": 1.917016,
+        "max": 2.281224,
+        "stdev": 0.205872
+      },
+      "acceptance_rate": {
+        "n": 3,
+        "mean": 0.996491,
+        "min": 0.989474,
+        "max": 1.0,
+        "stdev": 0.006077
+      },
+      "business_success_rate": {
+        "n": 3,
+        "mean": 0.71661,
+        "min": 0.670455,
+        "max": 0.744681,
+        "stdev": 0.040282
+      },
+      "latency_seconds_avg": {
+        "n": 3,
+        "mean": 2.13824,
+        "min": 1.263735,
+        "max": 3.102396,
+        "stdev": 0.922603
+      },
+      "outage_seconds_avg": {
+        "n": 3,
+        "mean": 8.526,
+        "min": 8.312,
+        "max": 8.946,
+        "stdev": 0.363753
+      },
+      "time_to_healthy_seconds_avg": {
+        "n": 3,
+        "mean": 2.301333,
+        "min": 2.042,
+        "max": 2.812,
+        "stdev": 0.442268
+      },
+      "blocking_seconds_avg": {
+        "n": 3,
+        "mean": 0.038632,
+        "min": 0.028298,
+        "max": 0.04827,
+        "stdev": 0.010004
+      },
+      "retries": {
+        "n": 0,
+        "mean": null,
+        "min": null,
+        "max": null,
+        "stdev": null
+      },
+      "compensations": {
+        "n": 0,
+        "mean": null,
+        "min": null,
+        "max": null,
+        "stdev": null
+      }
+    },
+    {
+      "configuration": "catalog-stop",
+      "mode": "saga",
+      "trials": 3,
+      "valid_trials": 3,
+      "throughput_success_per_second": {
+        "n": 3,
+        "mean": 3.146938,
+        "min": 3.129247,
+        "max": 3.179547,
+        "stdev": 0.028275
+      },
+      "acceptance_rate": {
+        "n": 3,
+        "mean": 1.0,
+        "min": 1.0,
+        "max": 1.0,
+        "stdev": 0.0
+      },
+      "business_success_rate": {
+        "n": 3,
+        "mean": 1.0,
+        "min": 1.0,
+        "max": 1.0,
+        "stdev": 0.0
+      },
+      "latency_seconds_avg": {
+        "n": 3,
+        "mean": 2.144024,
+        "min": 1.989528,
+        "max": 2.300681,
+        "stdev": 0.155588
+      },
+      "outage_seconds_avg": {
+        "n": 3,
+        "mean": 8.441667,
+        "min": 8.225,
+        "max": 8.641,
+        "stdev": 0.208541
+      },
+      "time_to_healthy_seconds_avg": {
+        "n": 3,
+        "mean": 2.129333,
+        "min": 2.044,
+        "max": 2.3,
+        "stdev": 0.147802
+      },
+      "blocking_seconds_avg": {
+        "n": 0,
+        "mean": null,
+        "min": null,
+        "max": null,
+        "stdev": null
+      },
+      "retries": {
+        "n": 3,
+        "mean": 0.0,
+        "min": 0.0,
+        "max": 0.0,
+        "stdev": 0.0
+      },
+      "compensations": {
+        "n": 3,
+        "mean": 0.0,
+        "min": 0.0,
+        "max": 0.0,
+        "stdev": 0.0
+      }
+    },
+    {
+      "configuration": "kafka-kill",
+      "mode": "saga",
+      "trials": 3,
+      "valid_trials": 3,
+      "throughput_success_per_second": {
+        "n": 3,
+        "mean": 2.889591,
+        "min": 2.858393,
+        "max": 2.927695,
+        "stdev": 0.035163
+      },
+      "acceptance_rate": {
+        "n": 3,
+        "mean": 1.0,
+        "min": 1.0,
+        "max": 1.0,
+        "stdev": 0.0
+      },
+      "business_success_rate": {
+        "n": 3,
+        "mean": 1.0,
+        "min": 1.0,
+        "max": 1.0,
+        "stdev": 0.0
+      },
+      "latency_seconds_avg": {
+        "n": 3,
+        "mean": 8.604446,
+        "min": 8.181874,
+        "max": 8.859068,
+        "stdev": 0.368515
+      },
+      "outage_seconds_avg": {
+        "n": 3,
+        "mean": 20.67,
+        "min": 20.296,
+        "max": 20.874,
+        "stdev": 0.324339
+      },
+      "time_to_healthy_seconds_avg": {
+        "n": 3,
+        "mean": 14.644,
+        "min": 14.271,
+        "max": 14.86,
+        "stdev": 0.324372
+      },
+      "blocking_seconds_avg": {
+        "n": 0,
+        "mean": null,
+        "min": null,
+        "max": null,
+        "stdev": null
+      },
+      "retries": {
+        "n": 3,
+        "mean": 0.0,
+        "min": 0.0,
+        "max": 0.0,
+        "stdev": 0.0
+      },
+      "compensations": {
+        "n": 3,
+        "mean": 0.0,
+        "min": 0.0,
+        "max": 0.0,
+        "stdev": 0.0
+      }
+    },
+    {
+      "configuration": "balance-race",
+      "mode": "two_phase_commit",
+      "trials": 3,
+      "valid_trials": 3,
+      "throughput_success_per_second": {
+        "n": 3,
+        "mean": 0.027939,
+        "min": 0.025817,
+        "max": 0.029192,
+        "stdev": 0.001847
+      },
+      "acceptance_rate": {
+        "n": 3,
+        "mean": 0.99949,
+        "min": 0.998471,
+        "max": 1.0,
+        "stdev": 0.000883
+      },
+      "business_success_rate": {
+        "n": 3,
+        "mean": 0.002026,
+        "min": 0.001531,
+        "max": 0.00241,
+        "stdev": 0.00045
+      },
+      "latency_seconds_avg": {
+        "n": 3,
+        "mean": 1.160915,
+        "min": 0.885601,
+        "max": 1.37714,
+        "stdev": 0.251041
+      },
+      "outage_seconds_avg": {
+        "n": 0,
+        "mean": null,
+        "min": null,
+        "max": null,
+        "stdev": null
+      },
+      "time_to_healthy_seconds_avg": {
+        "n": 0,
+        "mean": null,
+        "min": null,
+        "max": null,
+        "stdev": null
+      },
+      "blocking_seconds_avg": {
+        "n": 3,
+        "mean": 0.057727,
+        "min": 0.04341,
+        "max": 0.070001,
+        "stdev": 0.013413
+      },
+      "retries": {
+        "n": 0,
+        "mean": null,
+        "min": null,
+        "max": null,
+        "stdev": null
+      },
+      "compensations": {
+        "n": 0,
+        "mean": null,
+        "min": null,
+        "max": null,
+        "stdev": null
+      }
+    },
+    {
+      "configuration": "balance-race",
+      "mode": "saga",
+      "trials": 3,
+      "valid_trials": 3,
+      "throughput_success_per_second": {
+        "n": 3,
+        "mean": 0.0115,
+        "min": 0.010733,
+        "max": 0.012453,
+        "stdev": 0.000875
+      },
+      "acceptance_rate": {
+        "n": 3,
+        "mean": 0.998532,
+        "min": 0.997881,
+        "max": 0.999025,
+        "stdev": 0.000588
+      },
+      "business_success_rate": {
+        "n": 3,
+        "mean": 0.00045,
+        "min": 0.000425,
+        "max": 0.000488,
+        "stdev": 3.3e-05
+      },
+      "latency_seconds_avg": {
+        "n": 3,
+        "mean": 32.669891,
+        "min": 31.286007,
+        "max": 33.527168,
+        "stdev": 1.209829
+      },
+      "outage_seconds_avg": {
+        "n": 0,
+        "mean": null,
+        "min": null,
+        "max": null,
+        "stdev": null
+      },
+      "time_to_healthy_seconds_avg": {
+        "n": 0,
+        "mean": null,
+        "min": null,
+        "max": null,
+        "stdev": null
+      },
+      "blocking_seconds_avg": {
+        "n": 0,
+        "mean": null,
+        "min": null,
+        "max": null,
+        "stdev": null
+      },
+      "retries": {
+        "n": 3,
+        "mean": 0.0,
+        "min": 0.0,
+        "max": 0.0,
+        "stdev": 0.0
+      },
+      "compensations": {
+        "n": 3,
+        "mean": 0.0,
+        "min": 0.0,
+        "max": 0.0,
+        "stdev": 0.0
+      }
+    },
+    {
+      "configuration": "last-unit-race",
+      "mode": "two_phase_commit",
+      "trials": 3,
+      "valid_trials": 3,
+      "throughput_success_per_second": {
+        "n": 3,
+        "mean": 0.028602,
+        "min": 0.027861,
+        "max": 0.029524,
+        "stdev": 0.000846
+      },
+      "acceptance_rate": {
+        "n": 3,
+        "mean": 0.999275,
+        "min": 0.997826,
+        "max": 1.0,
+        "stdev": 0.001255
+      },
+      "business_success_rate": {
+        "n": 3,
+        "mean": 0.001957,
+        "min": 0.001764,
+        "max": 0.002179,
+        "stdev": 0.000209
+      },
+      "latency_seconds_avg": {
+        "n": 3,
+        "mean": 1.14758,
+        "min": 1.042071,
+        "max": 1.276504,
+        "stdev": 0.118958
+      },
+      "outage_seconds_avg": {
+        "n": 0,
+        "mean": null,
+        "min": null,
+        "max": null,
+        "stdev": null
+      },
+      "time_to_healthy_seconds_avg": {
+        "n": 0,
+        "mean": null,
+        "min": null,
+        "max": null,
+        "stdev": null
+      },
+      "blocking_seconds_avg": {
+        "n": 3,
+        "mean": 0.057209,
+        "min": 0.052489,
+        "max": 0.064113,
+        "stdev": 0.006112
+      },
+      "retries": {
+        "n": 0,
+        "mean": null,
+        "min": null,
+        "max": null,
+        "stdev": null
+      },
+      "compensations": {
+        "n": 0,
+        "mean": null,
+        "min": null,
+        "max": null,
+        "stdev": null
+      }
+    },
+    {
+      "configuration": "last-unit-race",
+      "mode": "saga",
+      "trials": 3,
+      "valid_trials": 1,
+      "throughput_success_per_second": {
+        "n": 3,
+        "mean": 0.009994,
+        "min": 0.00987,
+        "max": 0.010079,
+        "stdev": 0.00011
+      },
+      "acceptance_rate": {
+        "n": 3,
+        "mean": 0.997894,
+        "min": 0.995713,
+        "max": 0.999254,
+        "stdev": 0.001908
+      },
+      "business_success_rate": {
+        "n": 3,
+        "mean": 0.000398,
+        "min": 0.000373,
+        "max": 0.000429,
+        "stdev": 2.9e-05
+      },
+      "latency_seconds_avg": {
+        "n": 3,
+        "mean": 41.069856,
+        "min": 35.905459,
+        "max": 49.267889,
+        "stdev": 7.179195
+      },
+      "outage_seconds_avg": {
+        "n": 0,
+        "mean": null,
+        "min": null,
+        "max": null,
+        "stdev": null
+      },
+      "time_to_healthy_seconds_avg": {
+        "n": 0,
+        "mean": null,
+        "min": null,
+        "max": null,
+        "stdev": null
+      },
+      "blocking_seconds_avg": {
+        "n": 0,
+        "mean": null,
+        "min": null,
+        "max": null,
+        "stdev": null
+      },
+      "retries": {
+        "n": 3,
+        "mean": 0.0,
+        "min": 0.0,
+        "max": 0.0,
+        "stdev": 0.0
+      },
+      "compensations": {
+        "n": 3,
+        "mean": 69.0,
+        "min": 57.0,
+        "max": 79.0,
+        "stdev": 11.135529
+      }
+    },
+    {
+      "configuration": "duplicate-results",
+      "mode": "saga",
+      "trials": 3,
+      "valid_trials": 3,
+      "throughput_success_per_second": {
+        "n": 3,
+        "mean": 3.140309,
+        "min": 3.125977,
+        "max": 3.159857,
+        "stdev": 0.017532
+      },
+      "acceptance_rate": {
+        "n": 3,
+        "mean": 1.0,
+        "min": 1.0,
+        "max": 1.0,
+        "stdev": 0.0
+      },
+      "business_success_rate": {
+        "n": 3,
+        "mean": 0.993399,
+        "min": 0.990099,
+        "max": 1.0,
+        "stdev": 0.005716
+      },
+      "latency_seconds_avg": {
+        "n": 3,
+        "mean": 0.825182,
+        "min": 0.812161,
+        "max": 0.84941,
+        "stdev": 0.021001
+      },
+      "outage_seconds_avg": {
+        "n": 0,
+        "mean": null,
+        "min": null,
+        "max": null,
+        "stdev": null
+      },
+      "time_to_healthy_seconds_avg": {
+        "n": 0,
+        "mean": null,
+        "min": null,
+        "max": null,
+        "stdev": null
+      },
+      "blocking_seconds_avg": {
+        "n": 0,
+        "mean": null,
+        "min": null,
+        "max": null,
+        "stdev": null
+      },
+      "retries": {
+        "n": 3,
+        "mean": 0.0,
+        "min": 0.0,
+        "max": 0.0,
+        "stdev": 0.0
+      },
+      "compensations": {
+        "n": 3,
+        "mean": 0.0,
+        "min": 0.0,
+        "max": 0.0,
+        "stdev": 0.0
+      }
+    },
+    {
+      "configuration": "reorder-commands",
+      "mode": "saga",
+      "trials": 3,
+      "valid_trials": 3,
+      "throughput_success_per_second": {
+        "n": 3,
+        "mean": 3.108713,
+        "min": 3.069406,
+        "max": 3.167363,
+        "stdev": 0.051764
+      },
+      "acceptance_rate": {
+        "n": 3,
+        "mean": 1.0,
+        "min": 1.0,
+        "max": 1.0,
+        "stdev": 0.0
+      },
+      "business_success_rate": {
+        "n": 3,
+        "mean": 0.993464,
+        "min": 0.980392,
+        "max": 1.0,
+        "stdev": 0.011321
+      },
+      "latency_seconds_avg": {
+        "n": 3,
+        "mean": 0.873407,
+        "min": 0.826586,
+        "max": 0.960239,
+        "stdev": 0.075276
+      },
+      "outage_seconds_avg": {
+        "n": 0,
+        "mean": null,
+        "min": null,
+        "max": null,
+        "stdev": null
+      },
+      "time_to_healthy_seconds_avg": {
+        "n": 0,
+        "mean": null,
+        "min": null,
+        "max": null,
+        "stdev": null
+      },
+      "blocking_seconds_avg": {
+        "n": 0,
+        "mean": null,
+        "min": null,
+        "max": null,
+        "stdev": null
+      },
+      "retries": {
+        "n": 3,
+        "mean": 0.0,
+        "min": 0.0,
+        "max": 0.0,
+        "stdev": 0.0
+      },
+      "compensations": {
+        "n": 3,
+        "mean": 0.0,
+        "min": 0.0,
+        "max": 0.0,
+        "stdev": 0.0
+      }
+    }
+  ]
+}
