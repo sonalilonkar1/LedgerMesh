@@ -6,6 +6,9 @@ from services.wallet.app.errors import InvalidAmount
 from services.wallet.app.models import WalletBalance, WalletOperationResult
 from services.wallet.app.repository import WalletRepository
 
+# Every guest demo wallet starts with this many points (LM-051).
+GUEST_STARTING_POINTS = 1_000
+
 
 class WalletService:
     def __init__(self, repository: WalletRepository) -> None:
@@ -15,6 +18,10 @@ class WalletService:
         return WalletBalance.model_validate(
             self.repository.get_balance(user_id), from_attributes=True
         )
+
+    def create_guest_wallet(self, guest_id: str) -> tuple[WalletBalance, bool]:
+        record, created = self.repository.create_guest_wallet(guest_id, GUEST_STARTING_POINTS)
+        return WalletBalance.model_validate(record, from_attributes=True), created
 
     def deduct(
         self, user_id: str, transaction_id: UUID, points: int, event_id: UUID | None = None

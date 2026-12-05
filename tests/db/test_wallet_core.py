@@ -155,3 +155,30 @@ def test_refund_without_original_deduction_is_rejected(repository):
 
     assert repository.get_balance("user-1").available_points == 100
     assert operation_count(repository.engine) == 0
+
+
+GUEST = "guest-" + "0123456789abcdef" * 2
+
+
+def test_a_guest_wallet_is_created_once_and_keeps_its_balance_on_repeat(repository):
+    created, was_created = repository.create_guest_wallet(GUEST, 1_000)
+    repository.deduct(GUEST, uuid4(), 300, None)
+    again, created_again = repository.create_guest_wallet(GUEST, 1_000)
+
+    assert was_created and not created_again
+    assert (created.available_points, created.version) == (1_000, 0)
+    assert (again.available_points, again.version) == (700, 1)
+
+
+def test_concurrent_guest_wallet_creation_creates_exactly_one(repository):
+    barrier = Barrier(8)
+
+    def create(_):
+        barrier.wait()
+        return repository.create_guest_wallet(GUEST, 1_000)
+
+    with ThreadPoolExecutor(max_workers=8) as pool:
+        results = list(pool.map(create, range(8)))
+
+    assert sum(created for _wallet, created in results) == 1
+    assert {wallet.available_points for wallet, _created in results} == {1_000}
