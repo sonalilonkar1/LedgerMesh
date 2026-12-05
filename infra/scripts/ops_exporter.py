@@ -141,10 +141,10 @@ class Metrics:
         )
 
 
-def engines_from_env() -> dict[str, Engine]:
+def engines_from_env(services: tuple[str, ...] = PREPARED_SERVICES) -> dict[str, Engine]:
+    """One engine per service; ``<SERVICE>_DATABASE_URL`` overrides the local default."""
     return {
-        service: create_engine(database_url(service), pool_pre_ping=True)
-        for service in PREPARED_SERVICES
+        service: create_engine(database_url(service), pool_pre_ping=True) for service in services
     }
 
 
@@ -255,13 +255,22 @@ def main(argv: list[str] | None = None) -> None:
         "--bootstrap-servers", default=os.environ.get("LM_KAFKA_BOOTSTRAP", "localhost:29092")
     )
     parser.add_argument("--no-kafka", action="store_true", help="skip the Kafka lag check")
+    parser.add_argument(
+        "--services",
+        default=os.environ.get("OPS_SERVICES", ",".join(PREPARED_SERVICES)),
+        help="comma-separated databases to check (staging has no identity database)",
+    )
     args = parser.parse_args(argv)
 
     logging.basicConfig(level=logging.INFO)
     metrics = Metrics()
     # prometheus_client serves the default registry; serve ours explicitly.
     start_http_server(args.port, registry=metrics.registry)
-    engines = engines_from_env()
+    services = tuple(name.strip() for name in args.services.split(",") if name.strip())
+    unknown = sorted(set(services) - set(PREPARED_SERVICES))
+    if unknown:
+        parser.error(f"unknown service(s): {', '.join(unknown)}")
+    engines = engines_from_env(services)
     logger.info("serving operational metrics on :%d every %gs", args.port, args.interval)
     while True:
         started = time.monotonic()

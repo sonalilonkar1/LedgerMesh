@@ -8,6 +8,9 @@ evaluation_interval: 1m
 tests:
   - name: a scrape target that stops answering fires ServiceDown, then resolves
     interval: 1m
+    external_labels:
+      environment: local
+      dashboard_url: http://localhost:3000/d/ledgermesh-comparison
     input_series:
       - series: 'up{job="services", service="wallet", instance="wallet:8001"}'
         values: "1 1 0 0 0 0 1 1 1"
@@ -35,6 +38,9 @@ tests:
 
   - name: a PREPARED transaction older than two minutes fires Stuck2PCTransaction
     interval: 1m
+    external_labels:
+      environment: local
+      dashboard_url: http://localhost:3000/d/ledgermesh-comparison
     input_series:
       - series: 'ledgermesh_2pc_oldest_prepared_age_seconds{service="wallet"}'
         values: "0 30 150 210 270 0 0"
@@ -62,6 +68,9 @@ tests:
 
   - name: a growing compensation backlog fires SagaCompensationBacklog
     interval: 1m
+    external_labels:
+      environment: local
+      dashboard_url: http://localhost:3000/d/ledgermesh-comparison
     input_series:
       - series: "ledgermesh_saga_oldest_compensating_age_seconds"
         values: "0 400 400 400 400 400 400 0 0"
@@ -90,6 +99,9 @@ tests:
 
   - name: a new dead letter fires DeadLetterGrowth and clears once the window passes
     interval: 1m
+    external_labels:
+      environment: local
+      dashboard_url: http://localhost:3000/d/ledgermesh-comparison
     input_series:
       - series: 'ledgermesh_dead_letters_total{consumer="wallet-saga", reason="permanent_error"}'
         values: "0 0 0 1 1 1 1 1 1 1 1 1 1 1 1 1 1"
@@ -112,6 +124,9 @@ tests:
 
   - name: a violated invariant fires InvariantViolation
     interval: 1m
+    external_labels:
+      environment: local
+      dashboard_url: http://localhost:3000/d/ledgermesh-comparison
     input_series:
       - series: 'ledgermesh_invariant_violations{invariant="INV-02"}'
         values: "0 0 2 2 2 0"
@@ -134,6 +149,9 @@ tests:
 
   - name: consumer lag over the threshold fires and retry groups are ignored
     interval: 1m
+    external_labels:
+      environment: local
+      dashboard_url: http://localhost:3000/d/ledgermesh-comparison
     input_series:
       - series: 'ledgermesh_kafka_consumer_lag{group="wallet-saga", topic="wallet.commands"}'
         values: "0 900 900 900 900 900 900 0"
@@ -156,6 +174,9 @@ tests:
 
   - name: a dependency outage fires DependencyDown
     interval: 1m
+    external_labels:
+      environment: local
+      dashboard_url: http://localhost:3000/d/ledgermesh-comparison
     input_series:
       - series: 'ledgermesh_dependency_up{dependency="kafka"}'
         values: "1 0 0 0 1"
@@ -175,6 +196,9 @@ tests:
 
   - name: business rejections do not trigger RedemptionFailureSpike but FAILED does
     interval: 1m
+    external_labels:
+      environment: local
+      dashboard_url: http://localhost:3000/d/ledgermesh-comparison
     input_series:
       - series: 'ledgermesh_redemptions_total{mode="saga", outcome="COMPLETED"}'
         values: "0+10x12"
@@ -202,6 +226,9 @@ tests:
 
   - name: failing notifications fire AlertDeliveryFailing and the Watchdog always fires
     interval: 1m
+    external_labels:
+      environment: local
+      dashboard_url: http://localhost:3000/d/ledgermesh-comparison
     input_series:
       - series: 'alertmanager_notifications_failed_total{integration="email"}'
         values: "0+1x15"

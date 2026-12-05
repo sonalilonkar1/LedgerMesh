@@ -10,6 +10,8 @@ global:
   evaluation_interval: 5s
   external_labels:
     environment: local
+    # Alert annotations link here; staging points at the runbook (no Grafana).
+    dashboard_url: http://localhost:3000/d/ledgermesh-comparison
 
 rule_files:
   - /etc/prometheus/alerts/*.yml

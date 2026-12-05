@@ -156,9 +156,12 @@ print({{"ledgermesh-site-address": "34-105-1-2.sslip.io",
     for key, value in PASSWORDS.items():
         assert f"{key}={value}\n" in text  # trailing newline from gcloud stripped
     calls = [json.loads(line) for line in log.read_text().splitlines()]
-    assert sorted(a for call in calls for a in call if a.startswith("--secret=")) == sorted(
+    # The optional alert SMTP secret is also tried; it is absent here.
+    read = [a for call in calls for a in call if a.startswith("--secret=")]
+    assert sorted(a for a in read if "alert" not in a) == sorted(
         f"--secret={name}" for name in secrets
     )
+    assert "ALERT_" not in text
 
 
 # ---- stack.sh --------------------------------------------------------------------------
@@ -308,7 +311,9 @@ def test_egress_check_passes_when_only_caddy_has_egress_and_metadata_is_blocked(
         FAKE_EXEC_OUT=json.dumps({"caddy": "wget: can't connect to remote host"}),
     )
     assert result.returncode == 0, result.stderr
-    assert "only caddy is on a network with internet egress" in result.stdout
+    assert "only caddy and alertmanager (SMTP) are on a network with internet egress" in (
+        result.stdout
+    )
     assert "no container reaches the GCE metadata server" in result.stdout
 
 
@@ -375,9 +380,10 @@ def test_stack_waits_on_every_health_checked_service_and_starts_the_workers():
         return set(match.group(1).split())
 
     services = yaml.safe_load((STAGING / "compose.yaml").read_text())["services"]
-    workers = {n for n, s in services.items() if s.get("healthcheck") == {"disable": True}}
-    assert array("WORKERS") == workers
-    assert array("DATA_TIER") | array("GATEWAY_TIER") == set(services) - workers
+    unchecked = {n for n, s in services.items() if s.get("healthcheck") == {"disable": True}}
+    assert array("WORKERS") | array("EXPORTERS") == unchecked
+    waited = array("DATA_TIER") | array("GATEWAY_TIER") | array("MONITORING_TIER")
+    assert waited == set(services) - unchecked
 
 
 # ---- vm-startup.sh: the data disk -----------------------------------------------------
@@ -454,3 +460,67 @@ def test_startup_sudoers_rule_allows_only_the_deploy_agent():
     assert 'visudo -cqf "$sudoers_tmp"' in text
     assert 'install -o root -g root -m 0440 "$sudoers_tmp" "$SUDOERS"' in text
     assert text.count('rm -f "$SUDOERS"') == 2
+
+
+# ---- alert delivery settings (LM-053) ------------------------------------------------
+
+ALERT_FILE = """\
+LEDGERMESH_SITE_ADDRESS=localhost
+LEDGERMESH_TLS=internal
+COORDINATOR_DB_PASSWORD=aaaaaaaaaaaaaaaa-coordinator
+WALLET_DB_PASSWORD=bbbbbbbbbbbbbbbb-wallet
+CATALOG_DB_PASSWORD=cccccccccccccccc-catalog
+AUDIT_LEDGER_DB_PASSWORD=dddddddddddddddd-audit
+"""
+ALERT_SETTINGS = {
+    "ALERT_SMTP_SMARTHOST": "smtp.example.com:587",
+    "ALERT_SMTP_USERNAME": "apikey",
+    "ALERT_SMTP_PASSWORD": "relay-secret-value",
+    "ALERT_EMAIL_FROM": "alerts@example.com",
+    "ALERT_EMAIL_CRITICAL": "oncall@example.com",
+    "ALERT_EMAIL_WARNING": "team@example.com",
+}
+
+
+def render_with(tmp_path, extra: dict[str, str]):
+    source = tmp_path / "source.env"
+    source.write_text(ALERT_FILE + "".join(f"{k}={v}\n" for k, v in extra.items()))
+    out = tmp_path / "staging.env"
+    return run("render-env.sh", "--source", f"file:{source}", "--out", str(out)), out
+
+
+def test_render_env_carries_alert_settings_only_when_all_are_present(tmp_path):
+    result, out = render_with(tmp_path, ALERT_SETTINGS)
+    assert result.returncode == 0, result.stderr
+    text = out.read_text()
+    for key, value in ALERT_SETTINGS.items():
+        assert f"{key}={value}\n" in text
+    assert "relay-secret-value" not in result.stdout + result.stderr  # values never printed
+    assert (out.stat().st_mode & 0o777) == 0o600
+
+
+def test_render_env_without_alert_settings_writes_none(tmp_path):
+    result, out = render_with(tmp_path, {})
+    assert result.returncode == 0, result.stderr
+    assert "ALERT_" not in out.read_text()
+
+
+def test_render_env_rejects_a_half_configured_relay(tmp_path):
+    partial = {k: v for k, v in ALERT_SETTINGS.items() if k != "ALERT_SMTP_PASSWORD"}
+    result, _ = render_with(tmp_path, partial)
+    assert result.returncode != 0
+    assert "partly configured" in result.stderr
+
+
+@pytest.mark.parametrize(
+    ("key", "value"),
+    [
+        ("ALERT_SMTP_SMARTHOST", "smtp.example.com"),
+        ("ALERT_EMAIL_CRITICAL", "not-an-address"),
+        ("ALERT_SMTP_USERNAME", "bad|user"),
+    ],
+)
+def test_render_env_rejects_malformed_alert_settings(tmp_path, key, value):
+    result, _ = render_with(tmp_path, {**ALERT_SETTINGS, key: value})
+    assert result.returncode != 0
+    assert key in result.stderr

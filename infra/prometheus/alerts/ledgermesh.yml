@@ -17,7 +17,7 @@ groups:
           summary: "{{ $labels.service }} ({{ $labels.job }}) is not answering scrapes"
           description: "Prometheus could not scrape {{ $labels.instance }} for 2 minutes."
           runbook_url: "https://github.com/sonalilonkar1/LedgerMesh/blob/main/docs/runbooks/alerts.md#servicedown"
-          dashboard_url: "http://localhost:3000/d/ledgermesh-comparison"
+          dashboard_url: "{{ $externalLabels.dashboard_url }}"
 
       - alert: HighServerErrorRate
         expr: |
@@ -31,7 +31,7 @@ groups:
           summary: "{{ $labels.service }} is returning 5xx on {{ $value | humanizePercentage }} of requests"
           description: "More than 5% of requests failed with a 5xx for 5 minutes."
           runbook_url: "https://github.com/sonalilonkar1/LedgerMesh/blob/main/docs/runbooks/alerts.md#highservererrorrate"
-          dashboard_url: "http://localhost:3000/d/ledgermesh-comparison"
+          dashboard_url: "{{ $externalLabels.dashboard_url }}"
 
       - alert: DependencyDown
         expr: ledgermesh_dependency_up == 0
@@ -41,7 +41,7 @@ groups:
           summary: "Dependency {{ $labels.dependency }} is unreachable"
           description: "The operational exporter could not reach {{ $labels.dependency }} for 1 minute."
           runbook_url: "https://github.com/sonalilonkar1/LedgerMesh/blob/main/docs/runbooks/alerts.md#dependencydown"
-          dashboard_url: "http://localhost:3000/d/ledgermesh-comparison"
+          dashboard_url: "{{ $externalLabels.dashboard_url }}"
 
   - name: workflow
     rules:
@@ -53,7 +53,7 @@ groups:
           summary: "Consumer group {{ $labels.group }} is {{ $value }} messages behind on {{ $labels.topic }}"
           description: "Lag stayed above 500 for 5 minutes. The consumer may be down or slow."
           runbook_url: "https://github.com/sonalilonkar1/LedgerMesh/blob/main/docs/runbooks/alerts.md#kafkaconsumerlag"
-          dashboard_url: "http://localhost:3000/d/ledgermesh-comparison"
+          dashboard_url: "{{ $externalLabels.dashboard_url }}"
 
       - alert: KafkaConsumerLagCritical
         expr: ledgermesh_kafka_consumer_lag{group!~".*\\.retry"} > 5000
@@ -63,7 +63,7 @@ groups:
           summary: "Consumer group {{ $labels.group }} is {{ $value }} messages behind on {{ $labels.topic }}"
           description: "Lag stayed above 5000 for 10 minutes; redemptions are not progressing."
           runbook_url: "https://github.com/sonalilonkar1/LedgerMesh/blob/main/docs/runbooks/alerts.md#kafkaconsumerlag"
-          dashboard_url: "http://localhost:3000/d/ledgermesh-comparison"
+          dashboard_url: "{{ $externalLabels.dashboard_url }}"
 
       - alert: RedemptionFailureSpike
         expr: |
@@ -79,7 +79,7 @@ groups:
             FAILED is a system failure, not a business rejection (ABORTED and COMPENSATED are
             expected when points or stock run out).
           runbook_url: "https://github.com/sonalilonkar1/LedgerMesh/blob/main/docs/runbooks/alerts.md#redemptionfailurespike"
-          dashboard_url: "http://localhost:3000/d/ledgermesh-comparison"
+          dashboard_url: "{{ $externalLabels.dashboard_url }}"
 
       - alert: Stuck2PCTransaction
         expr: ledgermesh_2pc_oldest_prepared_age_seconds > 120
@@ -91,7 +91,7 @@ groups:
             A PREPARED transaction holds row locks until the Coordinator decides. It is
             older than 2 minutes, so the Coordinator may be down or the transaction in doubt.
           runbook_url: "https://github.com/sonalilonkar1/LedgerMesh/blob/main/docs/runbooks/alerts.md#stuck2pctransaction"
-          dashboard_url: "http://localhost:3000/d/ledgermesh-comparison"
+          dashboard_url: "{{ $externalLabels.dashboard_url }}"
 
       - alert: SagaCompensationBacklog
         expr: |
@@ -105,7 +105,7 @@ groups:
             A redemption has been COMPENSATING for over 5 minutes, or more than 20 are
             compensating at once. Funds or stock may be held.
           runbook_url: "https://github.com/sonalilonkar1/LedgerMesh/blob/main/docs/runbooks/alerts.md#sagacompensationbacklog"
-          dashboard_url: "http://localhost:3000/d/ledgermesh-comparison"
+          dashboard_url: "{{ $externalLabels.dashboard_url }}"
 
       - alert: DeadLetterGrowth
         expr: sum by (consumer) (increase(ledgermesh_dead_letters_total[10m])) > 0
@@ -114,7 +114,7 @@ groups:
           summary: "{{ $labels.consumer }} dead-lettered {{ $value | humanize }} message(s) in 10 minutes"
           description: "A message exhausted its retries or was invalid and now sits in a .dlq topic."
           runbook_url: "https://github.com/sonalilonkar1/LedgerMesh/blob/main/docs/runbooks/alerts.md#deadlettergrowth"
-          dashboard_url: "http://localhost:3000/d/ledgermesh-comparison"
+          dashboard_url: "{{ $externalLabels.dashboard_url }}"
 
       - alert: InvariantViolation
         expr: sum by (invariant) (ledgermesh_invariant_violations) > 0
@@ -124,7 +124,7 @@ groups:
           summary: "Invariant {{ $labels.invariant }} is violated ({{ $value }} row(s))"
           description: "The correctness checker found data that breaks a LedgerMesh invariant."
           runbook_url: "https://github.com/sonalilonkar1/LedgerMesh/blob/main/docs/runbooks/alerts.md#invariantviolation"
-          dashboard_url: "http://localhost:3000/d/ledgermesh-comparison"
+          dashboard_url: "{{ $externalLabels.dashboard_url }}"
 
       - alert: InvariantCheckerDown
         expr: ledgermesh_invariant_check_up == 0 or absent(ledgermesh_invariant_check_up)
@@ -134,7 +134,7 @@ groups:
           summary: "The invariant checker is not running"
           description: "No invariant results for 5 minutes, so InvariantViolation cannot fire."
           runbook_url: "https://github.com/sonalilonkar1/LedgerMesh/blob/main/docs/runbooks/alerts.md#invariantcheckerdown"
-          dashboard_url: "http://localhost:3000/d/ledgermesh-comparison"
+          dashboard_url: "{{ $externalLabels.dashboard_url }}"
 
   - name: alerting-pipeline
     rules:

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 from pathlib import Path
 
 import pytest
@@ -95,9 +96,34 @@ def test_compose_runs_alertmanager_and_mounts_the_rules():
     assert "prometheus/alerts:/etc/prometheus/alerts" in mounts
 
 
-def test_the_runbook_documents_every_alert_when_it_exists():
-    if not RUNBOOK.exists():
-        pytest.skip("docs/runbooks/alerts.md is written in the documentation step")
+def heading_anchors(markdown: str) -> set[str]:
+    """GitHub-style anchors of the markdown headings."""
+    anchors = set()
+    for line in markdown.splitlines():
+        if line.startswith("#"):
+            title = line.lstrip("#").strip().lower()
+            anchors.add(re.sub(r"[^a-z0-9 _-]", "", title).replace(" ", "-"))
+    return anchors
+
+
+def test_every_alert_links_to_a_runbook_section_that_exists():
+    anchors = heading_anchors(RUNBOOK.read_text())
+    for rule in ALERTS:
+        anchor = rule["annotations"]["runbook_url"].rsplit("#", 1)[1]
+        assert anchor in anchors, f"{rule['alert']}: runbook has no section #{anchor}"
+
+
+def test_the_runbook_documents_every_alert_with_its_severity_and_owner():
     text = RUNBOOK.read_text()
-    missing = [rule["alert"] for rule in ALERTS if rule["alert"] not in text]
-    assert not missing
+    for rule in ALERTS:
+        assert f"`{rule['alert']}`" in text, rule["alert"]
+    catalog = text.split("## Alert catalog")[1].split("## Where to look")[0]
+    for rule in ALERTS:
+        row = next(line for line in catalog.splitlines() if f"`{rule['alert']}`" in line)
+        assert rule["labels"]["severity"] in row and rule["labels"]["owner"] in row, rule["alert"]
+
+
+def test_alert_dashboard_links_resolve_to_the_runbook_in_staging():
+    staging = yaml.safe_load((ROOT / "infra/staging/monitoring/prometheus.yml").read_text())
+    link = staging["global"]["external_labels"]["dashboard_url"]
+    assert link.rsplit("#", 1)[1] in heading_anchors(RUNBOOK.read_text())

@@ -1,0 +1,59 @@
+# Alertmanager for hosted staging (LM-053). stack.sh renders this to
+# $DATA_DIR/alertmanager/config/alertmanager.yml, replacing the @NAME@ tokens
+# from the staging env file. The SMTP password is NOT in this file: Alertmanager
+# reads it from smtp_password next to the rendered config (mode 0600).
+#
+# Routing is the same as the local stack (infra/alertmanager/alertmanager.yml).
+# When no SMTP relay is configured, stack.sh renders the receivers below with
+# the `blackhole` receiver instead and `stack.sh verify alerting` says so.
+
+global:
+  smtp_smarthost: "@ALERT_SMTP_SMARTHOST@"
+  smtp_from: "@ALERT_EMAIL_FROM@"
+  smtp_auth_username: "@ALERT_SMTP_USERNAME@"
+  smtp_auth_password_file: /etc/alertmanager/smtp_password
+  smtp_require_tls: true
+  resolve_timeout: 5m
+
+route:
+  receiver: "@WARNING_RECEIVER@"
+  group_by: [alertname, service, group, topic, environment]
+  group_wait: 30s
+  group_interval: 5m
+  repeat_interval: 4h
+  routes:
+    - matchers: [alertname = Watchdog]
+      receiver: "@WATCHDOG_RECEIVER@"
+      repeat_interval: 6h
+    - matchers: [severity = critical]
+      receiver: "@CRITICAL_RECEIVER@"
+      group_wait: 10s
+      group_interval: 1m
+      repeat_interval: 1h
+
+inhibit_rules:
+  - source_matchers: [alertname = ServiceDown]
+    target_matchers: [severity =~ "warning|critical"]
+    equal: [service]
+  - source_matchers: [severity = critical]
+    target_matchers: [severity = warning]
+    equal: [alertname, group, topic]
+
+receivers:
+  - name: blackhole
+  - name: team-critical
+    email_configs:
+      - to: "@ALERT_EMAIL_CRITICAL@"
+        send_resolved: true
+        headers:
+          subject: '[CRITICAL][{{ .CommonLabels.environment }}] {{ .CommonLabels.alertname }}{{ with .CommonLabels.service }} {{ . }}{{ end }} {{ .Status | toUpper }}'
+  - name: team-warning
+    email_configs:
+      - to: "@ALERT_EMAIL_WARNING@"
+        send_resolved: false
+        headers:
+          subject: '[WARNING][{{ .CommonLabels.environment }}] {{ .CommonLabels.alertname }}{{ with .CommonLabels.service }} {{ . }}{{ end }}'
+  - name: watchdog
+    email_configs:
+      - to: "@ALERT_EMAIL_WARNING@"
+        send_resolved: false
