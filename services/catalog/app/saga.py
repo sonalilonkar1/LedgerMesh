@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import logging
 from dataclasses import dataclass
 from typing import Any
@@ -117,7 +118,14 @@ class CatalogSagaHandler:
         self, session: AsyncSession, envelope: EventEnvelope
     ) -> list[OutgoingMessage]:
         command = parse_command(envelope)
-        reply = await session.run_sync(lambda sync: self.apply(sync.connection(), command))
+        # The fencing check is blocking database I/O on its own connection. Run
+        # it off the event loop: if it waits on a lock (a schema reset, another
+        # writer), a blocked loop could not finish the open transactions of the
+        # outbox publisher and the other consumer, and the worker would wedge.
+        fencing = await asyncio.to_thread(self.check_fencing, command)
+        reply = await session.run_sync(
+            lambda sync: self.apply(sync.connection(), command, fencing=fencing)
+        )
         # The command's ids are already bound by InboxConsumer (LM-032).
         logger.info(
             "%s answered with %s",
@@ -130,14 +138,25 @@ class CatalogSagaHandler:
         )
         return [CATALOG_RESULTS.message(reply)]
 
-    def apply(self, connection: Connection, command: CatalogCommand) -> EventEnvelope:
-        accepted, highest = check_fencing_token(
+    def check_fencing(self, command: CatalogCommand) -> tuple[bool, int]:
+        """Record the token check in its own short transaction (blocking I/O)."""
+        return check_fencing_token(
             self.repository.engine,
             command.envelope.fencing_token or 0,
             command.envelope.transaction_id,
             command.envelope.event_type,
             "saga",
         )
+
+    def apply(
+        self,
+        connection: Connection,
+        command: CatalogCommand,
+        *,
+        fencing: tuple[bool, int] | None = None,
+    ) -> EventEnvelope:
+        """Apply ``command``; ``fencing`` is a check already made off the event loop."""
+        accepted, highest = fencing if fencing is not None else self.check_fencing(command)
         if not accepted:
             logger.warning(
                 "rejecting stale Catalog Saga command",
