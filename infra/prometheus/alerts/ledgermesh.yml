@@ -1,0 +1,157 @@
+# LedgerMesh alert rules (LM-053). Thresholds and triage steps: docs/runbooks/alerts.md.
+#
+# Every rule carries: severity (warning | critical), owner, and an annotation
+# set (summary, description, runbook_url, dashboard_url). Labels such as
+# service, group and topic come from the metric, so a notification names what
+# is wrong. Annotations hold no secrets or personal data. The environment label
+# is added by Prometheus external_labels, not here.
+
+groups:
+  - name: availability
+    rules:
+      - alert: ServiceDown
+        expr: up{job=~"services|workers"} == 0
+        for: 2m
+        labels: { severity: critical, owner: platform }
+        annotations:
+          summary: "{{ $labels.service }} ({{ $labels.job }}) is not answering scrapes"
+          description: "Prometheus could not scrape {{ $labels.instance }} for 2 minutes."
+          runbook_url: "https://github.com/sonalilonkar1/LedgerMesh/blob/main/docs/runbooks/alerts.md#servicedown"
+          dashboard_url: "http://localhost:3000/d/ledgermesh-comparison"
+
+      - alert: HighServerErrorRate
+        expr: |
+          sum by (service) (rate(ledgermesh_http_request_duration_seconds_count{status=~"5.."}[5m]))
+            / sum by (service) (rate(ledgermesh_http_request_duration_seconds_count[5m])) > 0.05
+          and
+          sum by (service) (rate(ledgermesh_http_request_duration_seconds_count[5m])) > 0.05
+        for: 5m
+        labels: { severity: critical, owner: platform }
+        annotations:
+          summary: "{{ $labels.service }} is returning 5xx on {{ $value | humanizePercentage }} of requests"
+          description: "More than 5% of requests failed with a 5xx for 5 minutes."
+          runbook_url: "https://github.com/sonalilonkar1/LedgerMesh/blob/main/docs/runbooks/alerts.md#highservererrorrate"
+          dashboard_url: "http://localhost:3000/d/ledgermesh-comparison"
+
+      - alert: DependencyDown
+        expr: ledgermesh_dependency_up == 0
+        for: 1m
+        labels: { severity: critical, owner: platform }
+        annotations:
+          summary: "Dependency {{ $labels.dependency }} is unreachable"
+          description: "The operational exporter could not reach {{ $labels.dependency }} for 1 minute."
+          runbook_url: "https://github.com/sonalilonkar1/LedgerMesh/blob/main/docs/runbooks/alerts.md#dependencydown"
+          dashboard_url: "http://localhost:3000/d/ledgermesh-comparison"
+
+  - name: workflow
+    rules:
+      - alert: KafkaConsumerLagHigh
+        expr: ledgermesh_kafka_consumer_lag{group!~".*\\.retry"} > 500
+        for: 5m
+        labels: { severity: warning, owner: messaging }
+        annotations:
+          summary: "Consumer group {{ $labels.group }} is {{ $value }} messages behind on {{ $labels.topic }}"
+          description: "Lag stayed above 500 for 5 minutes. The consumer may be down or slow."
+          runbook_url: "https://github.com/sonalilonkar1/LedgerMesh/blob/main/docs/runbooks/alerts.md#kafkaconsumerlag"
+          dashboard_url: "http://localhost:3000/d/ledgermesh-comparison"
+
+      - alert: KafkaConsumerLagCritical
+        expr: ledgermesh_kafka_consumer_lag{group!~".*\\.retry"} > 5000
+        for: 10m
+        labels: { severity: critical, owner: messaging }
+        annotations:
+          summary: "Consumer group {{ $labels.group }} is {{ $value }} messages behind on {{ $labels.topic }}"
+          description: "Lag stayed above 5000 for 10 minutes; redemptions are not progressing."
+          runbook_url: "https://github.com/sonalilonkar1/LedgerMesh/blob/main/docs/runbooks/alerts.md#kafkaconsumerlag"
+          dashboard_url: "http://localhost:3000/d/ledgermesh-comparison"
+
+      - alert: RedemptionFailureSpike
+        expr: |
+          sum by (mode) (rate(ledgermesh_redemptions_total{outcome="FAILED"}[5m]))
+            / sum by (mode) (rate(ledgermesh_redemptions_total[5m])) > 0.1
+          and
+          sum by (mode) (rate(ledgermesh_redemptions_total[5m])) > 0.03
+        for: 5m
+        labels: { severity: warning, owner: workflow }
+        annotations:
+          summary: "{{ $labels.mode }} redemptions are ending FAILED at {{ $value | humanizePercentage }}"
+          description: >-
+            FAILED is a system failure, not a business rejection (ABORTED and COMPENSATED are
+            expected when points or stock run out).
+          runbook_url: "https://github.com/sonalilonkar1/LedgerMesh/blob/main/docs/runbooks/alerts.md#redemptionfailurespike"
+          dashboard_url: "http://localhost:3000/d/ledgermesh-comparison"
+
+      - alert: Stuck2PCTransaction
+        expr: ledgermesh_2pc_oldest_prepared_age_seconds > 120
+        for: 1m
+        labels: { severity: critical, owner: workflow }
+        annotations:
+          summary: "{{ $labels.service }} has had a PREPARED transaction for {{ $value | humanizeDuration }}"
+          description: >-
+            A PREPARED transaction holds row locks until the Coordinator decides. It is
+            older than 2 minutes, so the Coordinator may be down or the transaction in doubt.
+          runbook_url: "https://github.com/sonalilonkar1/LedgerMesh/blob/main/docs/runbooks/alerts.md#stuck2pctransaction"
+          dashboard_url: "http://localhost:3000/d/ledgermesh-comparison"
+
+      - alert: SagaCompensationBacklog
+        expr: |
+          ledgermesh_saga_oldest_compensating_age_seconds > 300
+          or ledgermesh_saga_compensating_redemptions > 20
+        for: 5m
+        labels: { severity: critical, owner: workflow }
+        annotations:
+          summary: "Saga compensation is backed up"
+          description: >-
+            A redemption has been COMPENSATING for over 5 minutes, or more than 20 are
+            compensating at once. Funds or stock may be held.
+          runbook_url: "https://github.com/sonalilonkar1/LedgerMesh/blob/main/docs/runbooks/alerts.md#sagacompensationbacklog"
+          dashboard_url: "http://localhost:3000/d/ledgermesh-comparison"
+
+      - alert: DeadLetterGrowth
+        expr: sum by (consumer) (increase(ledgermesh_dead_letters_total[10m])) > 0
+        labels: { severity: warning, owner: messaging }
+        annotations:
+          summary: "{{ $labels.consumer }} dead-lettered {{ $value | humanize }} message(s) in 10 minutes"
+          description: "A message exhausted its retries or was invalid and now sits in a .dlq topic."
+          runbook_url: "https://github.com/sonalilonkar1/LedgerMesh/blob/main/docs/runbooks/alerts.md#deadlettergrowth"
+          dashboard_url: "http://localhost:3000/d/ledgermesh-comparison"
+
+      - alert: InvariantViolation
+        expr: sum by (invariant) (ledgermesh_invariant_violations) > 0
+        for: 1m
+        labels: { severity: critical, owner: workflow }
+        annotations:
+          summary: "Invariant {{ $labels.invariant }} is violated ({{ $value }} row(s))"
+          description: "The correctness checker found data that breaks a LedgerMesh invariant."
+          runbook_url: "https://github.com/sonalilonkar1/LedgerMesh/blob/main/docs/runbooks/alerts.md#invariantviolation"
+          dashboard_url: "http://localhost:3000/d/ledgermesh-comparison"
+
+      - alert: InvariantCheckerDown
+        expr: ledgermesh_invariant_check_up == 0 or absent(ledgermesh_invariant_check_up)
+        for: 5m
+        labels: { severity: warning, owner: workflow }
+        annotations:
+          summary: "The invariant checker is not running"
+          description: "No invariant results for 5 minutes, so InvariantViolation cannot fire."
+          runbook_url: "https://github.com/sonalilonkar1/LedgerMesh/blob/main/docs/runbooks/alerts.md#invariantcheckerdown"
+          dashboard_url: "http://localhost:3000/d/ledgermesh-comparison"
+
+  - name: alerting-pipeline
+    rules:
+      # Fires continuously. If the receiver stops getting it, alerting is broken.
+      - alert: Watchdog
+        expr: vector(1)
+        labels: { severity: none, owner: platform }
+        annotations:
+          summary: "Alerting pipeline heartbeat"
+          description: "Always firing. Its absence means alerts are not being delivered."
+          runbook_url: "https://github.com/sonalilonkar1/LedgerMesh/blob/main/docs/runbooks/alerts.md#watchdog"
+
+      - alert: AlertDeliveryFailing
+        expr: sum by (integration) (rate(alertmanager_notifications_failed_total[5m])) > 0
+        for: 5m
+        labels: { severity: warning, owner: platform }
+        annotations:
+          summary: "Alertmanager cannot deliver {{ $labels.integration }} notifications"
+          description: "Notifications are failing, so other alerts may not reach anyone."
+          runbook_url: "https://github.com/sonalilonkar1/LedgerMesh/blob/main/docs/runbooks/alerts.md#alertdeliveryfailing"
