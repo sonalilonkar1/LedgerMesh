@@ -282,7 +282,6 @@ services:
       ETCD_ENDPOINTS: http://etcd-1:2379,http://etcd-2:2379,http://etcd-3:2379
       WALLET_URL: http://wallet:8001
       CATALOG_URL: http://catalog:8002
-      LEDGERMESH_TEST_BARRIER_FILE: /run/ledgermesh-test/lm040.hold
     depends_on:
       coordinator-db:
         condition: service_healthy
@@ -304,8 +303,6 @@ services:
           "import urllib.request; urllib.request.urlopen('http://localhost:8000/health', timeout=2)",
         ]
     networks: [backend]
-    volumes:
-      - ${LM040_BARRIER_DIR:-./.artifacts/lm040-barrier}:/run/ledgermesh-test
 
   coordinator-follower:
     profiles: [leadership-demo]
@@ -335,7 +332,6 @@ services:
       ETCD_ENDPOINTS: http://etcd-1:2379,http://etcd-2:2379,http://etcd-3:2379
       WALLET_URL: http://wallet:8001
       CATALOG_URL: http://catalog:8002
-      LEDGERMESH_TEST_BARRIER_FILE: /run/ledgermesh-test/lm040.hold
     depends_on:
       coordinator-db:
         condition: service_healthy
@@ -357,8 +353,6 @@ services:
           "import urllib.request; urllib.request.urlopen('http://localhost:8000/health', timeout=2)",
         ]
     networks: [backend]
-    volumes:
-      - ${LM040_BARRIER_DIR:-./.artifacts/lm040-barrier}:/run/ledgermesh-test
 
   wallet:
     build:
