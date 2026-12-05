@@ -36,6 +36,7 @@ from services.wallet.app.saga import (
 )
 
 from .conftest import upgrade
+from .loop_blocking import assert_loop_stays_responsive_while_fencing_waits
 
 pytestmark = pytest.mark.database
 
@@ -532,3 +533,14 @@ def test_restart_before_offset_commit_does_not_apply_twice(database_url, wallet_
     assert count(wallet_db, wallet_operations) == 1
     # The reply committed with the deduction, so the publisher still sends it.
     assert count(wallet_db, outbox) == 1
+
+
+def test_fencing_check_does_not_block_the_event_loop(database_url, wallet_db):
+    # LM-036: a blocked loop wedged the worker while it held open transactions.
+    assert_loop_stays_responsive_while_fencing_waits(
+        database_url,
+        wallet_db,
+        lambda: WalletSagaHandler(PostgresWalletRepository(wallet_db)),
+        command(DEDUCT_POINTS, uuid4()),
+    )
+    assert balance(wallet_db) == (60, 1)
