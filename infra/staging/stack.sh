@@ -75,7 +75,7 @@ WORKERS=(coordinator-saga wallet-saga catalog-saga audit-consumer)
 MONITORING_TIER=(prometheus alertmanager)
 EXPORTERS=(ops-exporter invariant-exporter)
 DATA_TIER=(kafka coordinator-db wallet-db catalog-db audit-ledger-db)
-GATEWAY_TIER=(coordinator wallet catalog audit-ledger caddy)
+GATEWAY_TIER=(coordinator wallet catalog audit-ledger web caddy)
 PASSWORD_KEYS=(COORDINATOR_DB_PASSWORD WALLET_DB_PASSWORD CATALOG_DB_PASSWORD AUDIT_LEDGER_DB_PASSWORD)
 
 die() {
@@ -488,6 +488,12 @@ verify_health() {
       delay=$((delay * 2 > 10 ? 10 : delay * 2))
     done
   done
+  # The public landing page (LM-051) is served by the web app through Caddy.
+  if ! body="$(curl "${curl_args[@]}" "https://$site:$HTTPS_PORT/" 2>&1)"; then
+    die "https://$site:$HTTPS_PORT/ did not answer: $body"
+  fi
+  grep -q 'id="try-demo"' <<<"$body" || die "https://$site/ is not the LedgerMesh landing page"
+  echo "ok  https://$site/ -> landing page"
 }
 
 worker_state() {
@@ -606,13 +612,14 @@ collect_logs() {
       die "redaction failed for $key; the bundle was not written"
     fi
   done
-  value="$(env_value ALERT_SMTP_PASSWORD)"
-  if [[ -n "$value" ]]; then
+  for key in ALERT_SMTP_PASSWORD WEB_SESSION_SECRET; do
+    value="$(env_value "$key")"
+    [[ -n "$value" ]] || continue
     LM_REDACT="$value" find "$work" -type f -exec perl -pi -e 's/\Q$ENV{LM_REDACT}\E/[REDACTED]/g' {} +
     if grep -rqF -- "$value" "$work"; then
-      die "redaction failed for ALERT_SMTP_PASSWORD; the bundle was not written"
+      die "redaction failed for $key; the bundle was not written"
     fi
-  fi
+  done
   # COPYFILE_DISABLE stops macOS tar adding AppleDouble files; ignored on Linux.
   COPYFILE_DISABLE=1 tar -czf "$out" -C "$work" .
   echo "stack: wrote $out (passwords redacted and checked)"
