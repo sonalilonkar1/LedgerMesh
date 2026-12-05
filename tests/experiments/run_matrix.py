@@ -16,16 +16,15 @@ import argparse
 import csv
 import json
 import os
-import re
 import subprocess
 import sys
-import urllib.error
-import urllib.request
-from collections import defaultdict
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
+
+from tests.experiments import prometheus
+from tests.load.run import saga_worker_ports
 
 ROOT = Path(__file__).resolve().parents[2]
 DEFAULT_CONFIG = Path(__file__).with_name("matrix.json")
@@ -37,11 +36,6 @@ SERVICE_PORTS = {
     "catalog": 8002,
     "audit-ledger": 8003,
 }
-SAGA_WORKER_PORTS = {"coordinator": 9103, "wallet": 9101, "catalog": 9102}
-METRIC_LINE = re.compile(
-    r"^(?P<name>[a-zA-Z_:][a-zA-Z0-9_:]*)(?:\{[^}]*\})?\s+"
-    r"(?P<value>[-+0-9.eE]+)$"
-)
 
 
 @dataclass(frozen=True)
@@ -77,35 +71,25 @@ def configurations(config: dict[str, Any]) -> list[Configuration]:
     ]
 
 
-def scrape_metrics(mode: str) -> dict[str, float]:
-    """Return aggregate metric samples from the HTTP services and Saga workers."""
-    ports = list(SERVICE_PORTS.values())
+def metric_endpoints(mode: str) -> dict[str, str]:
+    """The /metrics endpoints a run in ``mode`` is measured from.
+
+    The Saga workers record the redemption outcomes, durations, retries and
+    compensations, so Saga runs also read them. Their ports come from the
+    harness (``tests.load.run``), which honours ``<SERVICE>_METRICS_PORT``.
+    """
+    endpoints = {
+        f"{service}-api": f"http://127.0.0.1:{port}/metrics"
+        for service, port in SERVICE_PORTS.items()
+    }
     if mode == "saga":
-        ports.extend(SAGA_WORKER_PORTS.values())
-    samples: dict[str, float] = defaultdict(float)
-    for port in ports:
-        try:
-            with urllib.request.urlopen(f"http://127.0.0.1:{port}/metrics", timeout=3) as response:
-                body = response.read().decode()
-        except (OSError, urllib.error.URLError):
-            continue
-        for line in body.splitlines():
-            match = METRIC_LINE.match(line)
-            if match:
-                samples[match.group("name")] += float(match.group("value"))
-    return dict(samples)
+        for service, port in saga_worker_ports().items():
+            endpoints[f"{service}-worker"] = f"http://127.0.0.1:{port}/metrics"
+    return endpoints
 
 
-def delta(after: dict[str, float], before: dict[str, float], prefix: str) -> float:
-    """Sum a metric family, tolerating a worker restart between snapshots."""
-    return round(
-        sum(
-            max(0.0, value - before.get(name, 0.0))
-            for name, value in after.items()
-            if name.startswith(prefix)
-        ),
-        6,
-    )
+def take_snapshot(mode: str) -> prometheus.Snapshot:
+    return prometheus.scrape(metric_endpoints(mode))
 
 
 def parse_duration(summary: dict[str, Any]) -> float:
@@ -117,8 +101,24 @@ def parse_duration(summary: dict[str, Any]) -> float:
         return 0.001
 
 
+NOT_APPLICABLE = "not_applicable"
+
+
+def measure_counter(
+    mode: str, applies_to: str, before: prometheus.Snapshot, after: prometheus.Snapshot, name: str
+) -> tuple[float | None, str]:
+    """A counter's increase and its status; ``not_applicable`` outside ``applies_to``."""
+    if mode != applies_to:
+        return None, NOT_APPLICABLE
+    result = prometheus.increase(before, after, name)
+    return result.value, prometheus.describe(result)
+
+
 def summarize(
-    summary: dict[str, Any], before: dict[str, float], after: dict[str, float]
+    summary: dict[str, Any],
+    before: prometheus.Snapshot,
+    after: prometheus.Snapshot,
+    mode: str,
 ) -> dict[str, Any]:
     duration = parse_duration(summary)
     submissions = summary.get("submissions", {})
@@ -132,13 +132,19 @@ def summarize(
     if accepted and terminal == 0:
         problems.append("accepted redemptions produced no terminal outcome")
     successful = outcomes.get("COMMITTED", 0) + outcomes.get("COMPLETED", 0)
-    latency_sum = delta(after, before, "ledgermesh_redemption_duration_seconds_sum")
-    latency_count = delta(after, before, "ledgermesh_redemption_duration_seconds_count")
-    hold_sum = delta(after, before, "ledgermesh_2pc_prepared_hold_seconds_sum")
-    hold_count = delta(after, before, "ledgermesh_2pc_prepared_hold_seconds_count")
-    faults = summary.get("faults", [])
-    fault_records = []
-    # FaultRunner writes JSONL; the caller adds this file's contents below.
+
+    latency = prometheus.average(before, after, "ledgermesh_redemption_duration_seconds")
+    if mode == "two_phase_commit":
+        blocking = prometheus.average(before, after, "ledgermesh_2pc_prepared_hold_seconds")
+        blocking_value, blocking_status = blocking.value, blocking.status
+    else:
+        blocking_value, blocking_status = None, NOT_APPLICABLE
+    retries, retries_status = measure_counter(
+        mode, "saga", before, after, "ledgermesh_retries_total"
+    )
+    compensations, compensations_status = measure_counter(
+        mode, "saga", before, after, "ledgermesh_compensations_total"
+    )
     return {
         "valid": bool(summary.get("valid")) and not problems,
         "problems": problems,
@@ -148,16 +154,21 @@ def summarize(
         "successful": successful,
         "throughput_success_per_second": round(successful / duration, 6),
         "availability": round(accepted / attempted, 6) if attempted else 0.0,
-        "latency_seconds_avg": round(latency_sum / latency_count, 6) if latency_count else None,
+        "latency_seconds_avg": latency.value,
+        "latency_status": latency.status,
         "recovery_seconds_avg": None,
-        "blocking_seconds_avg": round(hold_sum / hold_count, 6) if hold_count else None,
-        "retries": delta(after, before, "ledgermesh_retries"),
-        "compensations": delta(after, before, "ledgermesh_compensations"),
-        "faults": faults,
+        "blocking_seconds_avg": blocking_value,
+        "blocking_status": blocking_status,
+        "retries": retries,
+        "retries_status": retries_status,
+        "compensations": compensations,
+        "compensations_status": compensations_status,
+        "scrape_failures": {**before.failed, **{f"after:{k}": v for k, v in after.failed.items()}},
+        "faults": summary.get("faults", []),
         "invariant_violations": summary.get("invariant_violations"),
         "unresolved": summary.get("unresolved", {}),
         "duration_seconds": round(duration, 6),
-        "_fault_records": fault_records,
+        "_fault_records": [],
     }
 
 
@@ -181,7 +192,7 @@ def run_trial(
 ) -> dict[str, Any]:
     trial_root = output / item.name / mode / f"trial-{trial:02d}"
     trial_root.mkdir(parents=True, exist_ok=True)
-    before = scrape_metrics(mode)
+    before = take_snapshot(mode)
     command = [
         sys.executable,
         "-m",
@@ -212,8 +223,8 @@ def run_trial(
         raise RuntimeError(f"LM-035 did not produce run.json for {item.name}/{mode}/trial-{trial}")
     run_dir = run_files[-1].parent
     summary = json.loads(run_files[-1].read_text())
-    after = scrape_metrics(mode)
-    result = summarize(summary, before, after)
+    after = take_snapshot(mode)
+    result = summarize(summary, before, after, mode)
     read_fault_records(run_dir, result)
     result.update(
         {
@@ -245,10 +256,14 @@ def write_outputs(root: Path, results: list[dict[str, Any]]) -> None:
         "throughput_success_per_second",
         "availability",
         "latency_seconds_avg",
+        "latency_status",
         "recovery_seconds_avg",
         "blocking_seconds_avg",
+        "blocking_status",
         "retries",
+        "retries_status",
         "compensations",
+        "compensations_status",
         "duration_seconds",
         "exit_code",
         "run_dir",
