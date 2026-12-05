@@ -47,6 +47,7 @@ class GuestServices(FakeServices):
     def __init__(self) -> None:
         super().__init__()
         self.handlers["wallet"] = self._wallet
+        self.modes: dict[str, str] = {}
 
     def _wallet(self, request: httpx.Request) -> httpx.Response:
         user_id = request.url.path.rsplit("/", 1)[-1]
@@ -54,11 +55,26 @@ class GuestServices(FakeServices):
 
     def _coordinator(self, request: httpx.Request) -> httpx.Response:
         if request.method == "POST":
-            return httpx.Response(202, json={**REDEMPTION, "transaction_id": str(uuid4())})
+            mode = httpx.Response(200, content=request.content).json()["coordination_mode"]
+            transaction_id = str(uuid4())
+            self.modes[transaction_id] = mode
+            created = {**REDEMPTION, "transaction_id": transaction_id, "coordination_mode": mode}
+            return httpx.Response(202, json=created)
         if request.url.path.endswith("/transitions"):
             return httpx.Response(200, json=TIMELINE)
+        # Every redemption has finished by the time the page asks about it.
         transaction_id = request.url.path.rsplit("/", 1)[-1]
-        return httpx.Response(200, json={**REDEMPTION, "transaction_id": transaction_id})
+        mode = self.modes.get(transaction_id, "saga")
+        status = "COMMITTED" if mode == "two_phase_commit" else "COMPLETED"
+        return httpx.Response(
+            200,
+            json={
+                **REDEMPTION,
+                "transaction_id": transaction_id,
+                "coordination_mode": mode,
+                "status": status,
+            },
+        )
 
 
 @pytest.fixture
@@ -339,3 +355,75 @@ def test_local_runs_work_without_a_configured_secret(monkeypatch):
     monkeypatch.delenv("WEB_SESSION_SECRET", raising=False)
 
     assert len(GuestSettings.from_environment().secret) >= 32
+
+
+# --- Pages: landing, demo, console --------------------------------------------------------
+
+
+def test_the_landing_page_is_public_and_links_to_the_demo(services):
+    client = new_client()
+
+    page = client.get("/", follow_redirects=False)
+
+    assert page.status_code == 200
+    assert "text/html" in page.headers["content-type"]
+    assert '<a id="try-demo" class="button large" href="/demo">Try Demo</a>' in page.text
+    assert "Two-Phase Commit vs Saga" in page.text
+    # No session, no sign-in, no calls to any service just to show the page.
+    assert "set-cookie" not in page.headers
+    assert "<form" not in page.text and "password" not in page.text.lower()
+    assert services.requests == []
+
+
+def test_the_landing_page_needs_no_script_to_reach_the_demo(services):
+    page = new_client().get("/")
+
+    assert "<script" not in page.text
+    assert 'href="/demo"' in page.text
+
+
+def test_the_demo_page_and_its_scripts_are_served(services):
+    client = new_client()
+
+    page = client.get("/demo")
+
+    assert page.status_code == 200
+    assert '<script type="module" src="/static/demo.js">' in page.text
+    assert 'id="rewards"' in page.text and 'value="saga"' in page.text
+    for asset in ("demo.js", "ui.js", "polling.js", "styles.css"):
+        assert client.get(f"/static/{asset}").status_code == 200, asset
+
+
+def test_the_lm011_console_is_still_served(services):
+    page = new_client().get("/console")
+
+    assert page.status_code == 200
+    assert '<script type="module" src="/static/app.js">' in page.text
+
+
+def test_an_unauthenticated_visitor_runs_a_saga_and_a_2pc_redemption(services):
+    """The whole unauthenticated happy path, as the demo page drives it."""
+    client = new_client()
+    assert client.get("/").status_code == 200
+    assert client.get("/demo").status_code == 200
+    assert client.get("/api/guest-sessions/current").status_code == 401
+
+    guest = start(client)
+    assert client.get("/api/rewards").status_code == 200
+
+    finished = {}
+    for mode in ("saga", "two_phase_commit"):
+        created = redeem(client, mode)
+        assert created.status_code == 202
+        view = client.get(f"/api/demo/redemptions/{created.json()['transaction_id']}").json()
+        redemption = view["redemption"]
+        assert redemption["transaction_id"] == created.json()["transaction_id"]
+        assert redemption["coordination_mode"] == mode
+        assert view["timeline"]
+        finished[mode] = redemption["status"]
+
+    assert finished == {"saga": "COMPLETED", "two_phase_commit": "COMMITTED"}
+    session = client.get("/api/guest-sessions/current").json()
+    assert session["guest_id"] == guest["guest_id"]
+    assert len(session["transactions"]) == 2
+    assert session["redemptions_left"] == 1

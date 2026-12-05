@@ -1,4 +1,4 @@
-"""Runs the page's JavaScript polling tests with Node (LM-011).
+"""Runs the pages' JavaScript polling tests with Node (LM-011, LM-051).
 
 CI's runners have Node; locally the test is skipped if Node isn't installed.
 """
@@ -21,11 +21,15 @@ def test_polling_never_stops_on_an_unfinished_redemption():
     assert result.returncode == 0, result.stdout + result.stderr
 
 
-def test_the_page_loads_the_polling_module_and_offers_check_now():
-    page = (Path(__file__).parents[1] / "app" / "static" / "index.html").read_text()
-    script = (Path(__file__).parents[1] / "app" / "static" / "app.js").read_text()
+STATIC = Path(__file__).parents[1] / "app" / "static"
 
-    assert '<script type="module" src="/static/app.js">' in page
+
+@pytest.mark.parametrize(("page_name", "script_name"), [("console", "app"), ("demo", "demo")])
+def test_the_page_loads_the_polling_module_and_offers_check_now(page_name, script_name):
+    page = (STATIC / f"{page_name}.html").read_text()
+    script = (STATIC / f"{script_name}.js").read_text()
+
+    assert f'<script type="module" src="/static/{script_name}.js">' in page
     assert 'id="check-now"' in page
     assert 'id="notice"' in page
     assert 'from "./polling.js"' in script
