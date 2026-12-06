@@ -49,6 +49,7 @@
         "kill:kafka@10s+5s"
       ],
       "modes": [
+        "two_phase_commit",
         "saga"
       ]
     },
