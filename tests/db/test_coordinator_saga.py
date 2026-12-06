@@ -14,6 +14,7 @@ from services.coordinator.app.db.schema import redemption_transitions, redemptio
 from services.coordinator.app.models import CreateRedemptionRequest
 from services.coordinator.app.repository import PostgresCoordinatorRepository
 from services.coordinator.app.saga import (
+    MAX_STALE_COMPENSATION_RETRIES,
     CoordinatorSagaMachine,
     CoordinatorSagaResultHandler,
     InvalidSagaResult,
@@ -911,3 +912,130 @@ def test_transient_quote_failure_is_isolated_and_backed_off(database_url, saga_d
     assert quotes.calls["reward-broken"] == 1
 
     assert quotes.calls["reward-broken"] == 1
+
+
+def _to_pending_refund(database_url, saga_db, transaction_id, term, token, after_start=None):
+    """Drive a Saga to COMPENSATING with a wallet refund pending under ``token``.
+
+    ``token`` is a single term or one per result (deduction, reservation).
+    """
+    asyncio.run(start(database_url, transaction_id, term))
+    if after_start is not None:
+        after_start()
+    tokens = token if isinstance(token, tuple) else (token, token)
+    for (event_type, kind), token in zip(
+        (("wallet.points_deducted", "wallet"), ("catalog.reservation_rejected", "reward")),
+        tokens,
+        strict=True,
+    ):
+        current = row(saga_db, transaction_id)
+        asyncio.run(
+            consume(
+                database_url,
+                result(
+                    current,
+                    event_type,
+                    aggregate_type=kind,
+                    aggregate_id=current.user_id if kind == "wallet" else current.reward_id,
+                    fencing_token=token,
+                ),
+                term,
+            )
+        )
+    assert messages(saga_db)[-1].envelope["event_type"] == "wallet.refund_points"
+
+
+def _reject_refund(database_url, saga_db, transaction_id, token, reason, term=None):
+    current = row(saga_db, transaction_id)
+    asyncio.run(
+        consume(
+            database_url,
+            result(
+                current,
+                "wallet.refund_rejected",
+                aggregate_type="wallet",
+                aggregate_id=current.user_id,
+                fencing_token=token,
+                payload={"reason": reason},
+            ),
+            term,
+        )
+    )
+
+
+def test_standalone_worker_refunds_under_highest_admitted_term(database_url, saga_db):
+    """No lease manager: a row admitted under an old term must not refund with it.
+
+    A restarted Coordinator API admitted newer work at term 9, so the Wallet's
+    high-water mark is 9 and a refund stamped with the row's own term 3 would be
+    rejected as stale forever.
+    """
+    repository = PostgresCoordinatorRepository(saga_db)
+    old = create(repository, fencing_token=3)
+    # The re-elected leader admits newer work while the old row is mid-Saga.
+    _to_pending_refund(
+        database_url,
+        saga_db,
+        old.transaction_id,
+        None,
+        (3, 9),
+        after_start=lambda: create(repository, fencing_token=9),
+    )
+    assert messages(saga_db)[-1].envelope["fencing_token"] == 9
+
+
+def test_stale_refund_rejection_is_not_retried_with_a_term_that_is_not_newer(database_url, saga_db):
+    created = create(PostgresCoordinatorRepository(saga_db), fencing_token=4)
+    term = lambda: 4  # noqa: E731
+    _to_pending_refund(database_url, saga_db, created.transaction_id, term, 4)
+    before = event_types(saga_db).count("wallet.refund_points")
+
+    _reject_refund(database_url, saga_db, created.transaction_id, 4, "stale_fencing_token", term)
+
+    parked = row(saga_db, created.transaction_id)
+    assert parked.status == "COMPENSATING"
+    assert parked.current_command_id is None
+    assert event_types(saga_db).count("wallet.refund_points") == before
+
+
+def test_refund_rejection_for_another_reason_is_parked_not_retried(database_url, saga_db):
+    created = create(PostgresCoordinatorRepository(saga_db), fencing_token=4)
+    terms = [4]
+    _to_pending_refund(database_url, saga_db, created.transaction_id, lambda: terms[0], 4)
+    before = event_types(saga_db).count("wallet.refund_points")
+    terms[0] = 5
+
+    _reject_refund(database_url, saga_db, created.transaction_id, 4, "conflict", lambda: terms[0])
+
+    assert row(saga_db, created.transaction_id).current_command_id is None
+    assert event_types(saga_db).count("wallet.refund_points") == before
+
+
+def test_stale_refund_retries_are_capped(database_url, saga_db):
+    created = create(PostgresCoordinatorRepository(saga_db), fencing_token=1)
+    terms = [1]
+    _to_pending_refund(database_url, saga_db, created.transaction_id, lambda: terms[0], 1)
+    start_count = event_types(saga_db).count("wallet.refund_points")
+
+    # A Wallet that keeps rejecting even newer terms: every term advances.
+    for _ in range(MAX_STALE_COMPENSATION_RETRIES + 3):
+        current = row(saga_db, created.transaction_id)
+        if current.current_command_id is None:
+            break
+        sent = messages(saga_db)[-1].envelope["fencing_token"]
+        terms[0] = sent + 1
+        _reject_refund(
+            database_url,
+            saga_db,
+            created.transaction_id,
+            sent,
+            "stale_fencing_token",
+            lambda: terms[0],
+        )
+
+    assert row(saga_db, created.transaction_id).current_command_id is None
+    assert row(saga_db, created.transaction_id).status == "COMPENSATING"
+    assert (
+        event_types(saga_db).count("wallet.refund_points") - start_count
+        == MAX_STALE_COMPENSATION_RETRIES
+    )

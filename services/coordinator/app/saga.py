@@ -27,7 +27,7 @@ from ledgermesh_messaging import (
 )
 from ledgermesh_messaging.schema import outbox
 from ledgermesh_messaging.tracing import tracer, use_trace_context
-from sqlalchemy import Connection, select, update
+from sqlalchemy import Connection, func, select, update
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
@@ -37,6 +37,9 @@ from services.coordinator.app.repository import log_transition
 logger = logging.getLogger(__name__)
 
 POINTS_DEDUCTED = "wallet.points_deducted"
+# Cap on stale-term compensation reissues per redemption before parking it.
+MAX_STALE_COMPENSATION_RETRIES = 5
+
 DEDUCTION_REJECTED = "wallet.deduction_rejected"
 REFUND_REJECTED = "wallet.refund_rejected"
 POINTS_REFUNDED = "wallet.points_refunded"
@@ -124,9 +127,17 @@ class CoordinatorSagaMachine:
     def __init__(self, current_fencing_token: Callable[[], int | None] | None = None) -> None:
         self.current_fencing_token = current_fencing_token
 
-    def _term(self, row) -> int:
+    def _term(self, row, connection: Connection | None = None) -> int:
         if self.current_fencing_token is None:
-            return int(row.fencing_token or 0)
+            # No lease manager (standalone worker). The row's own token is the
+            # term it was admitted under, which goes stale once a restarted API
+            # re-acquires leadership at a higher term and the participants see
+            # it. Follow the highest term that has admitted work instead.
+            own = int(row.fencing_token or 0)
+            if connection is None:
+                return own
+            highest = connection.scalar(select(func.max(redemptions.c.fencing_token)))
+            return max(own, int(highest or 0))
         token = self.current_fencing_token()
         if token is None:
             raise TransientError("Coordinator leadership was lost before issuing Saga command")
@@ -141,7 +152,7 @@ class CoordinatorSagaMachine:
         if quote.reward_id != row.reward_id or quote.point_cost <= 0:
             raise InvalidSagaResult("Catalog returned an invalid reward quote")
 
-        token = self._term(row)
+        token = self._term(row, connection)
 
         total_points = quote.point_cost * row.quantity
         command = EventEnvelope(
@@ -195,7 +206,7 @@ class CoordinatorSagaMachine:
             return []
 
         self._validate_current_command(connection, row, envelope)
-        token = self._term(row)
+        token = self._term(row, connection)
 
         if row.status == "DEDUCTING_POINTS":
             if envelope.event_type == POINTS_DEDUCTED:
@@ -241,7 +252,7 @@ class CoordinatorSagaMachine:
                     fencing_token=token,
                 )
             if envelope.event_type == RELEASE_REJECTED:
-                if envelope.payload.get("reason") == "stale_fencing_token":
+                if self._may_retry_stale(connection, row, envelope, token):
                     return self._request_release(
                         connection,
                         row,
@@ -249,7 +260,9 @@ class CoordinatorSagaMachine:
                         envelope.event_id,
                         fencing_token=token,
                     )
-                return self._compensation_rejected(connection, row, envelope, fencing_token=token)
+                return self._compensation_rejected(
+                    connection, row, envelope, "inventory release", fencing_token=token
+                )
             if envelope.event_type == POINTS_REFUNDED:
                 return self._terminal(
                     connection,
@@ -260,21 +273,61 @@ class CoordinatorSagaMachine:
                     fencing_token=token,
                 )
             if envelope.event_type == REFUND_REJECTED:
-                # A stale refund is safe to retry under the current leader term.
-                return self._request_refund(
-                    connection,
-                    row,
-                    "stale-term refund rejected; retrying under current Coordinator term",
-                    envelope.event_id,
-                    fencing_token=token,
+                if self._may_retry_stale(connection, row, envelope, token):
+                    return self._request_refund(
+                        connection,
+                        row,
+                        "stale-term refund rejected; retrying under current Coordinator term",
+                        envelope.event_id,
+                        fencing_token=token,
+                    )
+                return self._compensation_rejected(
+                    connection, row, envelope, "wallet refund", fencing_token=token
                 )
 
         raise InvalidSagaResult(
             f"{envelope.event_type} is not expected while redemption is {row.status}"
         )
 
+    @staticmethod
+    def _may_retry_stale(connection: Connection, row, envelope: EventEnvelope, token: int) -> bool:
+        """Reissue a compensation only when a retry can succeed.
+
+        The rejection must be a stale-fencing one, the term to send must be newer
+        than the rejected one (the same token would be rejected again), and the
+        number of stale retries is capped so a participant that never accepts
+        cannot make the Saga loop forever.
+        """
+        if envelope.payload.get("reason") != "stale_fencing_token":
+            return False
+        if token <= int(envelope.fencing_token or 0):
+            logger.warning(
+                "stale-term rejection for %s cannot be retried: current term %s is not newer "
+                "than rejected term %s",
+                row.transaction_id,
+                token,
+                envelope.fencing_token,
+            )
+            return False
+        retries = connection.scalar(
+            select(func.count())
+            .select_from(redemption_transitions)
+            .where(
+                redemption_transitions.c.transaction_id == row.transaction_id,
+                redemption_transitions.c.reason.like("stale-term % rejected; retrying%"),
+            )
+        )
+        if int(retries or 0) >= MAX_STALE_COMPENSATION_RETRIES:
+            logger.error(
+                "giving up on stale-term compensation retries for %s after %s attempts",
+                row.transaction_id,
+                retries,
+            )
+            return False
+        return True
+
     def _points_deducted(self, connection: Connection, row, result: EventEnvelope):
-        token = self._term(row)
+        token = self._term(row, connection)
         deducted = self._transition(
             connection, row, "POINTS_DEDUCTED", "wallet deduction confirmed"
         )
@@ -336,7 +389,7 @@ class CoordinatorSagaMachine:
             raise InvalidSagaResult("only Saga redemptions can be compensated")
         if row.status in TERMINAL_SAGA_STATES or row.status == "COMPENSATING":
             return []
-        token = self._term(row)
+        token = self._term(row, connection)
         if row.status == "DEDUCTING_POINTS":
             if reservation_may_exist:
                 raise InvalidSagaResult("inventory cannot exist before the deduction completes")
@@ -382,7 +435,7 @@ class CoordinatorSagaMachine:
         )
         if command is None:
             raise InvalidSagaResult("the pending compensation command is not durable")
-        token = self._term(row)
+        token = self._term(row, connection)
         if command["event_type"] == "catalog.release_inventory":
             return self._request_release(
                 connection, row, reason, row.current_command_id, fencing_token=token
@@ -402,7 +455,7 @@ class CoordinatorSagaMachine:
         *,
         fencing_token: int | None = None,
     ):
-        token = self._term(row) if fencing_token is None else fencing_token
+        token = self._term(row, connection) if fencing_token is None else fencing_token
         command = EventEnvelope(
             event_type="wallet.refund_points",
             transaction_id=row.transaction_id,
@@ -442,7 +495,7 @@ class CoordinatorSagaMachine:
         *,
         fencing_token: int | None = None,
     ):
-        token = self._term(row) if fencing_token is None else fencing_token
+        token = self._term(row, connection) if fencing_token is None else fencing_token
         command = EventEnvelope(
             event_type="catalog.release_inventory",
             transaction_id=row.transaction_id,
@@ -478,10 +531,11 @@ class CoordinatorSagaMachine:
         connection: Connection,
         row,
         result: EventEnvelope,
+        operation: str = "inventory release",
         *,
         fencing_token: int | None = None,
     ):
-        reason = f"inventory release rejected: {result.payload.get('reason', 'unknown')}"
+        reason = f"{operation} rejected: {result.payload.get('reason', 'unknown')}"
         updated = self._transition(
             connection,
             row,
@@ -567,7 +621,7 @@ class CoordinatorSagaMachine:
             raise InvalidSagaResult("only Saga redemptions can be failed by the Saga worker")
         if row.status != "REQUESTED":
             return []
-        token = self._term(row)
+        token = self._term(row, connection)
         updated = self._transition(connection, row, "FAILED", reason, command_id=None)
         return [
             _audit_event(
