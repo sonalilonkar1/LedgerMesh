@@ -603,6 +603,7 @@ def main() -> None:
 
     print(f"Waiting up to {args.settle_timeout} for transactions to settle...")
     results, settle_problems = settle_and_check(run_dir, settle_timeout)
+    settled_at = utc_now()
     problems.extend(settle_problems)
     warnings = [
         warning
@@ -631,6 +632,9 @@ def main() -> None:
         "git_commit": git_commit(),
         "started_at": started_at,
         "finished_at": finished_at,
+        # finished_at is when the load stopped; settled_at is when every accepted
+        # transaction had settled and the invariants were checked.
+        "settled_at": settled_at,
         "locust_exit_code": locust_exit_code,
         **results,
     }
