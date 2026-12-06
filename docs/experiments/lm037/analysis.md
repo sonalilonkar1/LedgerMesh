@@ -7,6 +7,7 @@
 - Trials analyzed: **48**; valid trials used: **48**; excluded: **0**.
 - Acceptance rate = API requests accepted. Business-success rate = successful terminal outcomes among accepted requests.
 - Correctness = invariant checks plus no conflicting terminal outcomes. Availability = acceptance/reachability and recovery behavior.
+- Correctness uses every attempted trial as its denominator, including invalid trials; performance metrics use valid trials only.
 - Each cell records users, duration, think time, settle timeout, fault, reset setting, and application commit in analysis.json.
 - A cell is comparable only with at least three valid trials and a consistent workload signature.
 - Saga API-fault cells do not establish resilience to Saga-worker failure; workers were not the fault target.
@@ -52,24 +53,24 @@
 
 ## Comparison table
 
-| Configuration | Mode | Valid n | Cell valid | Protocol comparison | Correctness | Invariants | Conflicts | Non-terminal | Acceptance | Business success | Throughput/s | Latency s | Outage s | Healthy s | Blocking s | Retries | Compensations |
-|---|---|---:|:---:|:---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
-| balance-race | saga | 3 | True | not_comparable_offered_load | 1.000 | 0 | 0 | 0 | 0.999 | 0.000 | 0.011 | 33.760 | — | — | — | 0.000 | 0.000 |
-| balance-race | two_phase_commit | 3 | True | not_comparable_offered_load | 1.000 | 0 | 0 | 0 | 0.998 | 0.002 | 0.028 | 0.887 | — | — | 0.044 | — | — |
-| baseline | saga | 3 | True | comparable | 1.000 | 0 | 0 | 0 | 1.000 | 1.000 | 3.140 | 0.760 | — | — | — | 0.000 | 0.000 |
-| baseline | two_phase_commit | 3 | True | comparable | 1.000 | 0 | 0 | 0 | 1.000 | 1.000 | 3.046 | 0.102 | — | — | 0.027 | — | — |
-| catalog-stop | saga | 3 | True | comparable | 1.000 | 0 | 0 | 0 | 0.997 | 0.997 | 3.171 | 2.163 | 8.145 | 1.896 | — | 0.000 | 0.000 |
-| catalog-stop | two_phase_commit | 3 | True | comparable | 1.000 | 0 | 0 | 0 | 1.000 | 0.732 | 2.252 | 2.035 | 8.346 | 2.066 | 0.034 | — | — |
-| coordinator-kill | saga | 3 | True | comparable | 1.000 | 0 | 0 | 0 | 0.725 | 1.000 | 2.240 | 1.062 | 9.000 | 2.223 | — | 0.000 | 0.000 |
-| coordinator-kill | two_phase_commit | 3 | True | comparable | 1.000 | 0 | 0 | 0 | 0.712 | 1.000 | 2.113 | 0.326 | 8.522 | 2.301 | 0.037 | — | — |
-| duplicate-results | saga | 3 | True | not_available | 1.000 | 0 | 0 | 0 | 1.000 | 0.984 | 3.223 | 0.820 | — | — | — | 0.000 | 0.000 |
-| kafka-kill | saga | 3 | True | comparable | 1.000 | 0 | 0 | 0 | 0.997 | 0.997 | 2.971 | 7.915 | 20.603 | 14.455 | — | 0.000 | 0.000 |
-| kafka-kill | two_phase_commit | 3 | True | comparable | 1.000 | 0 | 0 | 0 | 1.000 | 1.000 | 3.014 | 0.125 | 19.811 | 13.764 | 0.036 | — | — |
-| last-unit-race | saga | 3 | True | not_comparable_offered_load | 1.000 | 0 | 0 | 0 | 0.998 | 0.001 | 0.010 | 37.885 | — | — | — | 0.000 | 73.333 |
-| last-unit-race | two_phase_commit | 3 | True | not_comparable_offered_load | 1.000 | 0 | 0 | 0 | 0.999 | 0.002 | 0.028 | 2.815 | — | — | 0.050 | — | — |
-| reorder-commands | saga | 3 | True | not_available | 1.000 | 0 | 0 | 0 | 1.000 | 0.977 | 3.229 | 0.847 | — | — | — | 0.000 | 0.000 |
-| wallet-pause | saga | 3 | True | comparable | 1.000 | 0 | 0 | 0 | 0.994 | 0.974 | 3.201 | 0.828 | 5.588 | 0.003 | — | 0.000 | 0.000 |
-| wallet-pause | two_phase_commit | 3 | True | comparable | 1.000 | 0 | 0 | 0 | 1.000 | 0.940 | 2.538 | 0.367 | 5.538 | 0.010 | 0.028 | — | — |
+| Configuration | Mode | Attempted | Valid performance n | Protocol comparison | Correctness n | Invalid correctness | Correctness | Invariants | Conflicts | Non-terminal | Acceptance | Business success | Throughput/s | Latency s | Outage s | Healthy s | Blocking s | Retries | Compensations |
+|---|---|---:|---:|:---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| balance-race | saga | 3 | 3 | not_comparable_offered_load | 3 | 0 | 1.000 | 0 | 0 | 0 | 0.999 | 0.000 | 0.011 | 33.760 | — | — | — | 0.000 | 0.000 |
+| balance-race | two_phase_commit | 3 | 3 | not_comparable_offered_load | 3 | 0 | 1.000 | 0 | 0 | 0 | 0.998 | 0.002 | 0.028 | 0.887 | — | — | 0.044 | — | — |
+| baseline | saga | 3 | 3 | comparable | 3 | 0 | 1.000 | 0 | 0 | 0 | 1.000 | 1.000 | 3.140 | 0.760 | — | — | — | 0.000 | 0.000 |
+| baseline | two_phase_commit | 3 | 3 | comparable | 3 | 0 | 1.000 | 0 | 0 | 0 | 1.000 | 1.000 | 3.046 | 0.102 | — | — | 0.027 | — | — |
+| catalog-stop | saga | 3 | 3 | comparable | 3 | 0 | 1.000 | 0 | 0 | 0 | 0.997 | 0.997 | 3.171 | 2.163 | 8.145 | 1.896 | — | 0.000 | 0.000 |
+| catalog-stop | two_phase_commit | 3 | 3 | comparable | 3 | 0 | 1.000 | 0 | 0 | 0 | 1.000 | 0.732 | 2.252 | 2.035 | 8.346 | 2.066 | 0.034 | — | — |
+| coordinator-kill | saga | 3 | 3 | comparable | 3 | 0 | 1.000 | 0 | 0 | 0 | 0.725 | 1.000 | 2.240 | 1.062 | 9.000 | 2.223 | — | 0.000 | 0.000 |
+| coordinator-kill | two_phase_commit | 3 | 3 | comparable | 3 | 0 | 1.000 | 0 | 0 | 0 | 0.712 | 1.000 | 2.113 | 0.326 | 8.522 | 2.301 | 0.037 | — | — |
+| duplicate-results | saga | 3 | 3 | not_available | 3 | 0 | 1.000 | 0 | 0 | 0 | 1.000 | 0.984 | 3.223 | 0.820 | — | — | — | 0.000 | 0.000 |
+| kafka-kill | saga | 3 | 3 | comparable | 3 | 0 | 1.000 | 0 | 0 | 0 | 0.997 | 0.997 | 2.971 | 7.915 | 20.603 | 14.455 | — | 0.000 | 0.000 |
+| kafka-kill | two_phase_commit | 3 | 3 | comparable | 3 | 0 | 1.000 | 0 | 0 | 0 | 1.000 | 1.000 | 3.014 | 0.125 | 19.811 | 13.764 | 0.036 | — | — |
+| last-unit-race | saga | 3 | 3 | not_comparable_offered_load | 3 | 0 | 1.000 | 0 | 0 | 0 | 0.998 | 0.001 | 0.010 | 37.885 | — | — | — | 0.000 | 73.333 |
+| last-unit-race | two_phase_commit | 3 | 3 | not_comparable_offered_load | 3 | 0 | 1.000 | 0 | 0 | 0 | 0.999 | 0.002 | 0.028 | 2.815 | — | — | 0.050 | — | — |
+| reorder-commands | saga | 3 | 3 | not_available | 3 | 0 | 1.000 | 0 | 0 | 0 | 1.000 | 0.977 | 3.229 | 0.847 | — | — | — | 0.000 | 0.000 |
+| wallet-pause | saga | 3 | 3 | comparable | 3 | 0 | 1.000 | 0 | 0 | 0 | 0.994 | 0.974 | 3.201 | 0.828 | 5.588 | 0.003 | — | 0.000 | 0.000 |
+| wallet-pause | two_phase_commit | 3 | 3 | comparable | 3 | 0 | 1.000 | 0 | 0 | 0 | 1.000 | 0.940 | 2.538 | 0.367 | 5.538 | 0.010 | 0.028 | — | — |
 
 ## Measured conclusions
 

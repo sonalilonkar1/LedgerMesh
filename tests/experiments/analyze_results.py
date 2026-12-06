@@ -131,13 +131,15 @@ def summarize(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
             and len(cell_rows) >= REQUIRED_TRIALS
             and len(signatures) <= 1,
         }
-        correctness = [_correctness(row) for row in cell_rows]
+        correctness = [_correctness(row) for row in all_grouped[(configuration, mode)]]
+        item["attempted_trials"] = len(all_grouped[(configuration, mode)])
         item["correctness_trials"] = len(correctness)
         item["correctness_pass_rate"] = (
             round(sum(value[0] for value in correctness) / len(correctness), 6)
             if correctness
             else None
         )
+        item["invalid_correctness_trials"] = sum(not value[0] for value in correctness)
         item["invariant_violations"] = sum(value[1] for value in correctness)
         item["conflicting_terminal_outcomes"] = sum(value[2] for value in correctness)
         item["non_terminal_transactions"] = sum(value[3] for value in correctness)
@@ -426,6 +428,10 @@ def render_markdown(
             "Availability = acceptance/reachability and recovery behavior."
         ),
         (
+            "- Correctness uses every attempted trial as its denominator, including invalid "
+            "trials; performance metrics use valid trials only."
+        ),
+        (
             "- Each cell records users, duration, think time, settle timeout, fault, reset "
             "setting, and application commit in analysis.json."
         ),
@@ -449,20 +455,22 @@ def render_markdown(
         "## Comparison table",
         "",
         (
-            "| Configuration | Mode | Valid n | Cell valid | Protocol comparison | "
-            "Correctness | Invariants | Conflicts | Non-terminal | Acceptance | "
+            "| Configuration | Mode | Attempted | Valid performance n | "
+            "Protocol comparison | Correctness n | Invalid correctness | Correctness | "
+            "Invariants | Conflicts | Non-terminal | Acceptance | "
             "Business success | Throughput/s | Latency s | Outage s | Healthy s | "
             "Blocking s | Retries | Compensations |"
         ),
         (
-            "|---|---|---:|:---:|:---|---:|---:|---:|---:|---:|---:|---:|"
-            "---:|---:|---:|---:|---:|---:|"
+            "|---|---|---:|---:|:---|---:|---:|---:|---:|---:|---:|---:|"
+            "---:|---:|---:|---:|---:|---:|---:|"
         ),
     ]
     for cell in cells:
         lines.append(
-            "| {configuration} | {mode} | {valid_trials} | {comparable} | "
+            "| {configuration} | {mode} | {attempted_trials} | {valid_trials} | "
             "{protocol_comparison} | "
+            "{correctness_trials} | {invalid_correctness_trials} | "
             "{correctness_pass_rate} | {invariant_violations} | "
             "{conflicting_terminal_outcomes} | {non_terminal_transactions} | "
             "{acceptance_rate_mean} | {business_success_rate_mean} | "
@@ -471,9 +479,11 @@ def render_markdown(
             "{blocking_seconds_avg_mean} | {retries_mean} | {compensations_mean} |".format(
                 configuration=cell["configuration"],
                 mode=cell["mode"],
+                attempted_trials=cell["attempted_trials"],
                 valid_trials=cell["valid_trials"],
-                comparable=cell["comparable"],
                 protocol_comparison=cell["protocol_comparison"],
+                correctness_trials=cell["correctness_trials"],
+                invalid_correctness_trials=cell["invalid_correctness_trials"],
                 correctness_pass_rate=_fmt(cell["correctness_pass_rate"]),
                 invariant_violations=cell["invariant_violations"],
                 conflicting_terminal_outcomes=cell["conflicting_terminal_outcomes"],
