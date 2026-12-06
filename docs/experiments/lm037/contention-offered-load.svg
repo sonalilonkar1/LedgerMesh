@@ -1,0 +1,25 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="900" height="210" viewBox="0 0 900 210">
+<rect width="900" height="210" fill="#fff"/>
+<style>text{font-family:sans-serif;font-size:12px;fill:#111}</style>
+<text x="450" y="24" text-anchor="middle" style="font-size:17px">Contention: offered load (requests/s)</text>
+<rect x="170" y="40" width="12" height="12" fill="#4472c4"/>
+<text x="188" y="50">2PC</text>
+<rect x="260" y="40" width="12" height="12" fill="#ed7d31"/>
+<text x="278" y="50">Saga</text>
+<text x="160" y="92" text-anchor="end">balance-race</text>
+<rect x="170" y="71" width="139.7" height="16" fill="#4472c4"/>
+<path d="M305.4 79.0H317.2M305.4 75.0v8M317.2 75.0v8" stroke="#111" fill="none"/>
+<text x="323.2" y="83">21.4</text>
+<rect x="170" y="89" width="554.7" height="16" fill="#ed7d31"/>
+<path d="M658.6 97.0H790.0M658.6 93.0v8M790.0 93.0v8" stroke="#111" fill="none"/>
+<text x="796.0" y="101">85</text>
+<text x="160" y="142" text-anchor="end">last-unit-race</text>
+<rect x="170" y="121" width="126.8" height="16" fill="#4472c4"/>
+<path d="M286.4 129.0H306.9M286.4 125.0v8M306.9 125.0v8" stroke="#111" fill="none"/>
+<text x="312.9" y="133">19.4</text>
+<rect x="170" y="139" width="420.0" height="16" fill="#ed7d31"/>
+<path d="M554.9 147.0H627.6M554.9 143.0v8M627.6 143.0v8" stroke="#111" fill="none"/>
+<text x="633.6" y="151">64.3</text>
+<line x1="170" y1="66" x2="170" y2="176" stroke="#333"/>
+<text x="170" y="198">Means of valid trials; whiskers show min/max; n/a is unavailable, not zero.</text>
+</svg>

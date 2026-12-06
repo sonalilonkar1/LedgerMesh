@@ -1,56 +1,39 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="900" height="440" viewBox="0 0 900 440">
-<style>text{font-family:sans-serif;font-size:12px}.axis{stroke:#333}.bar{fill:#4472c4}.missing{fill:#bbb}</style>
-<text x="450" y="25" text-anchor="middle" font-size="18">Recovery: time to healthy</text>
-<text x="18" y="205" transform="rotate(-90 18 205)" text-anchor="middle">seconds</text>
-<line class="axis" x1="90" y1="330" x2="880" y2="330"/>
-<line class="axis" x1="90" y1="80" x2="90" y2="330"/>
-<rect class="bar" x="114" y="290.2" width="48" height="39.8"/>
-<line x1="138" y1="285.7" x2="138" y2="294.5" stroke="#111"/>
-<line x1="122" y1="285.7" x2="154" y2="285.7" stroke="#111"/>
-<line x1="122" y1="294.5" x2="154" y2="294.5" stroke="#111"/>
-<text x="138" y="348" text-anchor="middle">coordinator-kill/two_phase_commit</text>
-<text x="138" y="322" text-anchor="middle">2.3</text>
-<rect class="bar" x="211" y="291.5" width="48" height="38.5"/>
-<line x1="235" y1="290.0" x2="235" y2="294.4" stroke="#111"/>
-<line x1="219" y1="290.0" x2="251" y2="290.0" stroke="#111"/>
-<line x1="219" y1="294.4" x2="251" y2="294.4" stroke="#111"/>
-<text x="235" y="348" text-anchor="middle">coordinator-kill/saga</text>
-<text x="235" y="322" text-anchor="middle">2.22</text>
-<rect class="bar" x="308" y="329.8" width="48" height="0.2"/>
-<line x1="332" y1="329.8" x2="332" y2="329.9" stroke="#111"/>
-<line x1="316" y1="329.8" x2="348" y2="329.8" stroke="#111"/>
-<line x1="316" y1="329.9" x2="348" y2="329.9" stroke="#111"/>
-<text x="332" y="348" text-anchor="middle">wallet-pause/two_phase_commit</text>
-<text x="332" y="322" text-anchor="middle">0.01</text>
-<rect class="bar" x="405" y="329.9" width="48" height="0.1"/>
-<line x1="429" y1="329.9" x2="429" y2="329.9" stroke="#111"/>
-<line x1="413" y1="329.9" x2="445" y2="329.9" stroke="#111"/>
-<line x1="413" y1="329.9" x2="445" y2="329.9" stroke="#111"/>
-<text x="429" y="348" text-anchor="middle">wallet-pause/saga</text>
-<text x="429" y="322" text-anchor="middle">0.00333</text>
-<rect class="bar" x="502" y="294.3" width="48" height="35.7"/>
-<line x1="526" y1="289.9" x2="526" y2="298.5" stroke="#111"/>
-<line x1="510" y1="289.9" x2="542" y2="289.9" stroke="#111"/>
-<line x1="510" y1="298.5" x2="542" y2="298.5" stroke="#111"/>
-<text x="526" y="348" text-anchor="middle">catalog-stop/two_phase_commit</text>
-<text x="526" y="322" text-anchor="middle">2.07</text>
-<rect class="bar" x="599" y="297.2" width="48" height="32.8"/>
-<line x1="623" y1="294.1" x2="623" y2="298.9" stroke="#111"/>
-<line x1="607" y1="294.1" x2="639" y2="294.1" stroke="#111"/>
-<line x1="607" y1="298.9" x2="639" y2="298.9" stroke="#111"/>
-<text x="623" y="348" text-anchor="middle">catalog-stop/saga</text>
-<text x="623" y="322" text-anchor="middle">1.9</text>
-<rect class="bar" x="696" y="92.0" width="48" height="238.0"/>
-<line x1="720" y1="85.5" x2="720" y2="95.9" stroke="#111"/>
-<line x1="704" y1="85.5" x2="736" y2="85.5" stroke="#111"/>
-<line x1="704" y1="95.9" x2="736" y2="95.9" stroke="#111"/>
-<text x="720" y="348" text-anchor="middle">kafka-kill/two_phase_commit</text>
-<text x="720" y="322" text-anchor="middle">13.8</text>
-<rect class="bar" x="793" y="80.0" width="48" height="250.0"/>
-<line x1="817" y1="78.8" x2="817" y2="82.0" stroke="#111"/>
-<line x1="801" y1="78.8" x2="833" y2="78.8" stroke="#111"/>
-<line x1="801" y1="82.0" x2="833" y2="82.0" stroke="#111"/>
-<text x="817" y="348" text-anchor="middle">kafka-kill/saga</text>
-<text x="817" y="322" text-anchor="middle">14.5</text>
-<text x="90" y="410">Means for valid trials; whiskers show min/max; gray means unavailable, not zero.</text>
+<svg xmlns="http://www.w3.org/2000/svg" width="900" height="310" viewBox="0 0 900 310">
+<rect width="900" height="310" fill="#fff"/>
+<style>text{font-family:sans-serif;font-size:12px;fill:#111}</style>
+<text x="450" y="24" text-anchor="middle" style="font-size:17px">Recovery: time to healthy (seconds)</text>
+<rect x="170" y="40" width="12" height="12" fill="#4472c4"/>
+<text x="188" y="50">2PC</text>
+<rect x="260" y="40" width="12" height="12" fill="#ed7d31"/>
+<text x="278" y="50">Saga</text>
+<text x="160" y="92" text-anchor="end">coordinator-kill</text>
+<rect x="170" y="71" width="98.2" height="16" fill="#4472c4"/>
+<path d="M257.5 79.0H279.2M257.5 75.0v8M279.2 75.0v8" stroke="#111" fill="none"/>
+<text x="285.2" y="83">2.3</text>
+<rect x="170" y="89" width="94.9" height="16" fill="#ed7d31"/>
+<path d="M257.8 97.0H268.7M257.8 93.0v8M268.7 93.0v8" stroke="#111" fill="none"/>
+<text x="274.7" y="101">2.22</text>
+<text x="160" y="142" text-anchor="end">wallet-pause</text>
+<rect x="170" y="121" width="0.4" height="16" fill="#4472c4"/>
+<path d="M170.3 129.0H170.5M170.3 125.0v8M170.5 125.0v8" stroke="#111" fill="none"/>
+<text x="176.5" y="133">0.01</text>
+<rect x="170" y="139" width="0.1" height="16" fill="#ed7d31"/>
+<path d="M170.1 147.0H170.2M170.1 143.0v8M170.2 143.0v8" stroke="#111" fill="none"/>
+<text x="176.2" y="151">0.00333</text>
+<text x="160" y="192" text-anchor="end">catalog-stop</text>
+<rect x="170" y="171" width="88.2" height="16" fill="#4472c4"/>
+<path d="M247.9 179.0H268.9M247.9 175.0v8M268.9 175.0v8" stroke="#111" fill="none"/>
+<text x="274.9" y="183">2.07</text>
+<rect x="170" y="189" width="80.9" height="16" fill="#ed7d31"/>
+<path d="M246.8 197.0H258.6M246.8 193.0v8M258.6 193.0v8" stroke="#111" fill="none"/>
+<text x="264.6" y="201">1.9</text>
+<text x="160" y="242" text-anchor="end">kafka-kill</text>
+<rect x="170" y="221" width="587.5" height="16" fill="#4472c4"/>
+<path d="M747.7 229.0H773.3M747.7 225.0v8M773.3 225.0v8" stroke="#111" fill="none"/>
+<text x="779.3" y="233">13.8</text>
+<rect x="170" y="239" width="617.0" height="16" fill="#ed7d31"/>
+<path d="M781.9 247.0H790.0M781.9 243.0v8M790.0 243.0v8" stroke="#111" fill="none"/>
+<text x="796.0" y="251">14.5</text>
+<line x1="170" y1="66" x2="170" y2="276" stroke="#333"/>
+<text x="170" y="298">Means of valid trials; whiskers show min/max; n/a is unavailable, not zero.</text>
 </svg>

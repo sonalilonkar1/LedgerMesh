@@ -1,7 +1,13 @@
 import json
 from pathlib import Path
 
-from tests.experiments.analyze_results import load_results, summarize, write_outputs
+from tests.experiments.analyze_results import (
+    load_results,
+    render_table,
+    summarize,
+    workload_metadata,
+    write_outputs,
+)
 
 
 def _row(valid: bool = True, trial: int = 1, problems: list[str] | None = None) -> dict:
@@ -27,6 +33,9 @@ def _row(valid: bool = True, trial: int = 1, problems: list[str] | None = None) 
             "60s",
         ],
         "faults": [],
+        "exit_code": 0,
+        "invariant_violations": [],
+        "unresolved": {},
         "acceptance_rate": 1.0,
         "business_success_rate": 1.0,
         "throughput_success_per_second": float(trial),
@@ -145,13 +154,50 @@ def test_invariant_violation_is_not_reported_as_correct():
     rows = [_row(trial=1), _row(trial=2), _row(trial=3)]
     rows[1]["valid"] = False
     rows[1]["invariant_violations"] = ["INV-07"]
-    rows[1]["unresolved"] = {"tx-2": "REQUESTED"}
+    rows[1]["unresolved"] = {"COMPENSATING": 2, "REQUESTED": 1}
     rows[1]["throughput_success_per_second"] = 1000.0
     result = summarize(rows)[0]
 
     assert result["attempted_trials"] == 3
-    assert result["correctness_trials"] == 3
+    assert result["failed_correctness_trials"] == 1
     assert result["correctness_pass_rate"] == 0.666667
     assert result["invariant_violations"] == 1
-    assert result["non_terminal_transactions"] == 1
+    assert result["non_terminal_transactions"] == 3
     assert result["throughput_success_per_second_mean"] == 2.0
+
+
+def test_a_trial_whose_invariants_were_not_checked_is_unverified_not_passed():
+    rows = [_row(trial=1), _row(trial=2), _row(trial=3)]
+    rows[0]["invariant_violations"] = None
+    rows[1]["problems"] = ["2 requests got no response and could not be resolved"]
+    result = summarize(rows)[0]
+
+    assert result["unverified_correctness_trials"] == 2
+    assert result["correctness_pass_rate"] == 0.333333
+
+
+def test_a_fault_that_only_hits_the_saga_api_is_not_a_protocol_comparison():
+    def cells(fault: str) -> set[str]:
+        rows = [
+            {**_row(trial=trial), "mode": mode, "faults": [fault]}
+            for mode in ("two_phase_commit", "saga")
+            for trial in (1, 2, 3)
+        ]
+        return {cell["protocol_comparison"] for cell in summarize(rows)}
+
+    assert cells("pause:wallet@10s+5s") == {"not_comparable_fault_target"}
+    assert cells("kill:kafka@10s+5s") == {"comparable"}
+
+
+def test_a_contention_scenario_records_the_users_its_preset_sets():
+    command = ["python", "-m", "tests.load.run", "--scenario", "last-unit-race"]
+    metadata = workload_metadata({"command": command})
+
+    assert metadata["users"] == "20"
+    assert metadata["think_time"] == "0-0.05"
+
+
+def test_the_table_has_as_many_separator_cells_as_headers():
+    header, separator, row = render_table(summarize([_row()]))
+
+    assert header.count("|") == separator.count("|") == row.count("|")
