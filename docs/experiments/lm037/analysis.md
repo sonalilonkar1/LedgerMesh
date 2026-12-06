@@ -2,55 +2,88 @@
 
 > Preliminary: 5 users, 30s runs, 3 trials per cell, one machine. Not a capacity or latency benchmark.
 
-## Evidence and scope
+## Evidence, terminology, and comparability
 
-- Trials analyzed: **48**; valid trials: **48**.
-- Correctness and availability are reported separately: acceptance rate is request acceptance; business success rate is terminal business success among accepted requests.
-- Results are grouped only by identical configuration and protocol, with mean/min/max and sample spread across trials.
-- These are controlled, preliminary single-host experiments, not capacity or production latency benchmarks.
+- Trials analyzed: **48**; valid trials used: **48**; excluded: **0**.
+- Acceptance rate = API requests accepted. Business-success rate = successful terminal outcomes among accepted requests.
+- Correctness = invariant checks plus no conflicting terminal outcomes. Availability = acceptance/reachability and recovery behavior.
+- Each cell records users, duration, think time, settle timeout, fault, reset setting, and application commit in analysis.json.
+- A cell is comparable only with at least three valid trials and a consistent workload signature.
+- Saga API-fault cells do not establish resilience to Saga-worker failure; workers were not the fault target.
 - Raw artifacts: https://drive.google.com/file/d/1L1EZ7spfOB_ysR5w8it3k7xa4UvPhTAl/view?usp=sharing
+
+## Charts
+
+### Baseline Throughput Latency
+
+![baseline-throughput-latency.svg](baseline-throughput-latency.svg)
+
+### Baseline Latency
+
+![baseline-latency.svg](baseline-latency.svg)
+
+### Availability By Fault
+
+![availability-by-fault.svg](availability-by-fault.svg)
+
+### Recovery
+
+![recovery.svg](recovery.svg)
+
+### Recovery Time To Healthy
+
+![recovery-time-to-healthy.svg](recovery-time-to-healthy.svg)
+
+### Contention
+
+![contention.svg](contention.svg)
+
+### Blocking Compensation
+
+![blocking-compensation.svg](blocking-compensation.svg)
 
 ## Comparison table
 
-| Configuration | Mode | Acceptance | Business success | Throughput/s | Latency s | Outage s | Healthy s | Blocking s | Retries | Compensations |
-|---|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|
-| baseline | two_phase_commit | 1.000 | 1.000 | 3.046 | 0.102 | — | — | 0.027 | — | — |
-| baseline | saga | 1.000 | 1.000 | 3.140 | 0.760 | — | — | — | 0.000 | 0.000 |
-| coordinator-kill | two_phase_commit | 0.712 | 1.000 | 2.113 | 0.326 | 8.522 | 2.301 | 0.037 | — | — |
-| coordinator-kill | saga | 0.725 | 1.000 | 2.240 | 1.062 | 9.000 | 2.223 | — | 0.000 | 0.000 |
-| wallet-pause | two_phase_commit | 1.000 | 0.940 | 2.538 | 0.367 | 5.538 | 0.010 | 0.028 | — | — |
-| wallet-pause | saga | 0.994 | 0.974 | 3.201 | 0.828 | 5.588 | 0.003 | — | 0.000 | 0.000 |
-| catalog-stop | two_phase_commit | 1.000 | 0.732 | 2.252 | 2.035 | 8.346 | 2.066 | 0.034 | — | — |
-| catalog-stop | saga | 0.997 | 0.997 | 3.171 | 2.163 | 8.145 | 1.896 | — | 0.000 | 0.000 |
-| kafka-kill | two_phase_commit | 1.000 | 1.000 | 3.014 | 0.125 | 19.811 | 13.764 | 0.036 | — | — |
-| kafka-kill | saga | 0.997 | 0.997 | 2.971 | 7.915 | 20.603 | 14.455 | — | 0.000 | 0.000 |
-| balance-race | two_phase_commit | 0.998 | 0.002 | 0.028 | 0.887 | — | — | 0.044 | — | — |
-| balance-race | saga | 0.999 | 0.000 | 0.011 | 33.760 | — | — | — | 0.000 | 0.000 |
-| last-unit-race | two_phase_commit | 0.999 | 0.002 | 0.028 | 2.815 | — | — | 0.050 | — | — |
-| last-unit-race | saga | 0.998 | 0.001 | 0.010 | 37.885 | — | — | — | 0.000 | 73.333 |
-| duplicate-results | saga | 1.000 | 0.984 | 3.223 | 0.820 | — | — | — | 0.000 | 0.000 |
-| reorder-commands | saga | 1.000 | 0.977 | 3.229 | 0.847 | — | — | — | 0.000 | 0.000 |
+| Configuration | Mode | Valid n | Cell valid | Protocol comparison | Acceptance | Business success | Throughput/s | Latency s | Outage s | Healthy s | Blocking s | Retries | Compensations |
+|---|---|---:|:---:|:---|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| balance-race | saga | 3 | True | not_comparable_offered_load | 0.999 | 0.000 | 0.011 | 33.760 | — | — | — | 0.000 | 0.000 |
+| balance-race | two_phase_commit | 3 | True | not_comparable_offered_load | 0.998 | 0.002 | 0.028 | 0.887 | — | — | 0.044 | — | — |
+| baseline | saga | 3 | True | comparable | 1.000 | 1.000 | 3.140 | 0.760 | — | — | — | 0.000 | 0.000 |
+| baseline | two_phase_commit | 3 | True | comparable | 1.000 | 1.000 | 3.046 | 0.102 | — | — | 0.027 | — | — |
+| catalog-stop | saga | 3 | True | comparable | 0.997 | 0.997 | 3.171 | 2.163 | 8.145 | 1.896 | — | 0.000 | 0.000 |
+| catalog-stop | two_phase_commit | 3 | True | comparable | 1.000 | 0.732 | 2.252 | 2.035 | 8.346 | 2.066 | 0.034 | — | — |
+| coordinator-kill | saga | 3 | True | comparable | 0.725 | 1.000 | 2.240 | 1.062 | 9.000 | 2.223 | — | 0.000 | 0.000 |
+| coordinator-kill | two_phase_commit | 3 | True | comparable | 0.712 | 1.000 | 2.113 | 0.326 | 8.522 | 2.301 | 0.037 | — | — |
+| duplicate-results | saga | 3 | True | not_available | 1.000 | 0.984 | 3.223 | 0.820 | — | — | — | 0.000 | 0.000 |
+| kafka-kill | saga | 3 | True | comparable | 0.997 | 0.997 | 2.971 | 7.915 | 20.603 | 14.455 | — | 0.000 | 0.000 |
+| kafka-kill | two_phase_commit | 3 | True | comparable | 1.000 | 1.000 | 3.014 | 0.125 | 19.811 | 13.764 | 0.036 | — | — |
+| last-unit-race | saga | 3 | True | not_comparable_offered_load | 0.998 | 0.001 | 0.010 | 37.885 | — | — | — | 0.000 | 73.333 |
+| last-unit-race | two_phase_commit | 3 | True | not_comparable_offered_load | 0.999 | 0.002 | 0.028 | 2.815 | — | — | 0.050 | — | — |
+| reorder-commands | saga | 3 | True | not_available | 1.000 | 0.977 | 3.229 | 0.847 | — | — | — | 0.000 | 0.000 |
+| wallet-pause | saga | 3 | True | comparable | 0.994 | 0.974 | 3.201 | 0.828 | 5.588 | 0.003 | — | 0.000 | 0.000 |
+| wallet-pause | two_phase_commit | 3 | True | comparable | 1.000 | 0.940 | 2.538 | 0.367 | 5.538 | 0.010 | 0.028 | — | — |
 
-## Findings
+## Measured conclusions
 
-1. **Baseline:** both protocols accepted and completed the baseline workload. The measured baseline throughput and latency should be read together; Saga includes asynchronous worker completion, while 2PC exposes prepared-lock blocking.
-2. **Participant outages:** compare acceptance and business success separately. A high acceptance rate does not imply that every accepted redemption completed successfully during a dependency outage.
-3. **Coordinator/Kafka faults:** use outage and time-to-healthy columns for recovery discussion. The latter excludes the injected outage and restart command, so it is not a complete recovery duration.
-4. **Contention:** balance-race and last-unit-race deliberately exhaust shared resources. Very low business-success rates are expected and should not be interpreted as protocol failure when invariants remain zero and all accepted work reaches a terminal state.
-5. **Saga compensation:** last-unit-race is the clearest compensation case. Compensation counts are evidence of rollback work, not successful business outcomes.
+- baseline latency_seconds_avg: 2PC=0.102, Saga=0.760. 2PC has explicit blocking; Saga latency includes asynchronous workers.
+- kafka-kill latency_seconds_avg: 2PC=0.125, Saga=7.915. The Kafka interruption increased Saga latency relative to baseline; recovery columns must also be considered.
+- catalog-stop business_success_rate: 2PC=0.732, Saga=0.997. Saga was exposed to an API fault, not a worker fault, so this does not prove worker resilience.
+- last-unit-race compensations: 2PC=—, Saga=73.333. Compensation is rollback work; low contention success is expected because balance/stock is intentionally exhausted.
+- Balance-race and last-unit-race are not apples-to-apples latency comparisons because Saga's asynchronous 202 path generated a different offered load.
 
 ## Recommendations
 
-- Prefer **2PC** when a durable all-or-nothing decision and explicit participant blocking are more important than asynchronous completion latency.
-- Prefer **Saga** when participants may be unavailable and eventual completion/compensation is acceptable; budget for worker lag and compensation backlog.
-- For either protocol, use the measured acceptance rate, business success rate, invariant result, and recovery columns together. No single throughput number is sufficient to choose a protocol.
+- Prefer 2PC when durable all-or-nothing decisions and explicit participant blocking matter more than asynchronous completion latency.
+- Prefer Saga for eventual completion/compensation only in the API-outage conditions measured here; this evidence does not prove Saga-worker failure resilience.
+- For contention, choose based on correctness and rejection/compensation semantics, not direct throughput or latency.
 
-## Limitations and unexpected results
+## Exclusions and limitations
 
-- Five virtual users, 30-second load windows, one Docker host, seeded data, and three trials per cell do not establish production capacity.
-- A dash means the metric was not applicable or had no observations; it is not a zero. See the LM-036 README for status semantics.
-- Counter resets, missing endpoints, and fault-induced collection gaps limit direct comparisons for some retry/recovery metrics.
-- The seeded reward stock caps successful redemptions; contention results therefore measure resource exhaustion and correctness under competition, not unlimited throughput.
+- Invalid trials are excluded from all means, spreads, charts, and recommendations. Their IDs and reasons are preserved in analysis.json.
+- Cells with fewer than 3 valid trials are marked comparable=false.
+- A dash means unavailable/not applicable/no observation, not zero.
+- Five users, 30-second windows, one Docker host, seeded data, and three trials per cell do not establish production capacity.
+- Retry observations are zero or unavailable for several fault cells even when faults were injected; this is a telemetry limitation, not evidence that no retries occurred.
 
 ## Reproduction
 

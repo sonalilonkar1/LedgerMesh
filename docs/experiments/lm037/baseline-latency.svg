@@ -1,0 +1,20 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="900" height="440" viewBox="0 0 900 440">
+<style>text{font-family:sans-serif;font-size:12px}.axis{stroke:#333}.bar{fill:#4472c4}.missing{fill:#bbb}</style>
+<text x="450" y="25" text-anchor="middle" font-size="18">Baseline latency</text>
+<text x="18" y="205" transform="rotate(-90 18 205)" text-anchor="middle">seconds</text>
+<line class="axis" x1="90" y1="330" x2="880" y2="330"/>
+<line class="axis" x1="90" y1="80" x2="90" y2="330"/>
+<rect class="bar" x="187" y="296.6" width="195" height="33.4"/>
+<line x1="284" y1="294.0" x2="284" y2="299.0" stroke="#111"/>
+<line x1="195" y1="294.0" x2="374" y2="294.0" stroke="#111"/>
+<line x1="195" y1="299.0" x2="374" y2="299.0" stroke="#111"/>
+<text x="284" y="348" text-anchor="middle">2PC</text>
+<text x="284" y="322" text-anchor="middle">0.102</text>
+<rect class="bar" x="577" y="80.0" width="195" height="250.0"/>
+<line x1="674" y1="58.3" x2="674" y2="115.1" stroke="#111"/>
+<line x1="585" y1="58.3" x2="764" y2="58.3" stroke="#111"/>
+<line x1="585" y1="115.1" x2="764" y2="115.1" stroke="#111"/>
+<text x="674" y="348" text-anchor="middle">Saga</text>
+<text x="674" y="322" text-anchor="middle">0.76</text>
+<text x="90" y="410">Means for valid trials; whiskers show min/max; gray means unavailable, not zero.</text>
+</svg>

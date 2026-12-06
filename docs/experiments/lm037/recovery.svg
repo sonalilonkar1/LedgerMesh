@@ -1,0 +1,56 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="900" height="440" viewBox="0 0 900 440">
+<style>text{font-family:sans-serif;font-size:12px}.axis{stroke:#333}.bar{fill:#4472c4}.missing{fill:#bbb}</style>
+<text x="450" y="25" text-anchor="middle" font-size="18">Recovery: outage duration</text>
+<text x="18" y="205" transform="rotate(-90 18 205)" text-anchor="middle">seconds</text>
+<line class="axis" x1="90" y1="330" x2="880" y2="330"/>
+<line class="axis" x1="90" y1="80" x2="90" y2="330"/>
+<rect class="bar" x="114" y="226.6" width="48" height="103.4"/>
+<line x1="138" y1="220.9" x2="138" y2="231.4" stroke="#111"/>
+<line x1="122" y1="220.9" x2="154" y2="220.9" stroke="#111"/>
+<line x1="122" y1="231.4" x2="154" y2="231.4" stroke="#111"/>
+<text x="138" y="348" text-anchor="middle">coordinator-kill/two_phase_commit</text>
+<text x="138" y="322" text-anchor="middle">8.52</text>
+<rect class="bar" x="211" y="220.8" width="48" height="109.2"/>
+<line x1="235" y1="213.4" x2="235" y2="226.1" stroke="#111"/>
+<line x1="219" y1="213.4" x2="251" y2="213.4" stroke="#111"/>
+<line x1="219" y1="226.1" x2="251" y2="226.1" stroke="#111"/>
+<text x="235" y="348" text-anchor="middle">coordinator-kill/saga</text>
+<text x="235" y="322" text-anchor="middle">9</text>
+<rect class="bar" x="308" y="262.8" width="48" height="67.2"/>
+<line x1="332" y1="261.7" x2="332" y2="264.8" stroke="#111"/>
+<line x1="316" y1="261.7" x2="348" y2="261.7" stroke="#111"/>
+<line x1="316" y1="264.8" x2="348" y2="264.8" stroke="#111"/>
+<text x="332" y="348" text-anchor="middle">wallet-pause/two_phase_commit</text>
+<text x="332" y="322" text-anchor="middle">5.54</text>
+<rect class="bar" x="405" y="262.2" width="48" height="67.8"/>
+<line x1="429" y1="261.9" x2="429" y2="262.5" stroke="#111"/>
+<line x1="413" y1="261.9" x2="445" y2="261.9" stroke="#111"/>
+<line x1="413" y1="262.5" x2="445" y2="262.5" stroke="#111"/>
+<text x="429" y="348" text-anchor="middle">wallet-pause/saga</text>
+<text x="429" y="322" text-anchor="middle">5.59</text>
+<rect class="bar" x="502" y="228.7" width="48" height="101.3"/>
+<line x1="526" y1="225.7" x2="526" y2="231.1" stroke="#111"/>
+<line x1="510" y1="225.7" x2="542" y2="225.7" stroke="#111"/>
+<line x1="510" y1="231.1" x2="542" y2="231.1" stroke="#111"/>
+<text x="526" y="348" text-anchor="middle">catalog-stop/two_phase_commit</text>
+<text x="526" y="322" text-anchor="middle">8.35</text>
+<rect class="bar" x="599" y="231.2" width="48" height="98.8"/>
+<line x1="623" y1="228.5" x2="623" y2="233.1" stroke="#111"/>
+<line x1="607" y1="228.5" x2="639" y2="228.5" stroke="#111"/>
+<line x1="607" y1="233.1" x2="639" y2="233.1" stroke="#111"/>
+<text x="623" y="348" text-anchor="middle">catalog-stop/saga</text>
+<text x="623" y="322" text-anchor="middle">8.14</text>
+<rect class="bar" x="696" y="89.6" width="48" height="240.4"/>
+<line x1="720" y1="85.7" x2="720" y2="92.1" stroke="#111"/>
+<line x1="704" y1="85.7" x2="736" y2="85.7" stroke="#111"/>
+<line x1="704" y1="92.1" x2="736" y2="92.1" stroke="#111"/>
+<text x="720" y="348" text-anchor="middle">kafka-kill/two_phase_commit</text>
+<text x="720" y="322" text-anchor="middle">19.8</text>
+<rect class="bar" x="793" y="80.0" width="48" height="250.0"/>
+<line x1="817" y1="79.7" x2="817" y2="80.4" stroke="#111"/>
+<line x1="801" y1="79.7" x2="833" y2="79.7" stroke="#111"/>
+<line x1="801" y1="80.4" x2="833" y2="80.4" stroke="#111"/>
+<text x="817" y="348" text-anchor="middle">kafka-kill/saga</text>
+<text x="817" y="322" text-anchor="middle">20.6</text>
+<text x="90" y="410">Means for valid trials; whiskers show min/max; gray means unavailable, not zero.</text>
+</svg>
