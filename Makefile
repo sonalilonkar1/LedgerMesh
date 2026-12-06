@@ -1,4 +1,4 @@
-.PHONY: install format lint test check contracts-check contracts-compat security-scan security-deps security-secrets security-images run-coordinator run-coordinator-saga run-wallet run-wallet-saga run-catalog run-catalog-saga run-ledger run-audit-consumer run-identity identity-e2e mail-ui infra-up infra-status infra-smoke infra-logs infra-down infra-reset db-upgrade db-downgrade db-reset db-test test-2pc test-2pc-integration db-seed db-baseline db-prepared-list db-prepared-clean images-build images-check staging-images-local staging-local-env staging-local-up staging-local-verify staging-local-logs staging-local-down staging-local-reset staging-provision-dry-run metrics-invariants metrics-ops alerts-check staging-monitoring-sync metrics-open etcd-smoke etcd-minority-smoke k8s-up k8s-smoke k8s-down experiment-matrix
+.PHONY: install format lint test check contracts-check contracts-compat run-coordinator run-coordinator-saga run-wallet run-wallet-saga run-catalog run-catalog-saga run-ledger run-audit-consumer infra-up infra-status infra-smoke infra-logs infra-down infra-reset db-upgrade db-downgrade db-reset db-test test-2pc test-2pc-integration db-seed db-baseline db-prepared-list db-prepared-clean images-build images-check staging-images-local staging-local-env staging-local-up staging-local-verify staging-local-logs staging-local-down staging-local-reset staging-provision-dry-run metrics-invariants metrics-ops alerts-check staging-monitoring-sync metrics-open etcd-smoke etcd-minority-smoke k8s-up k8s-smoke k8s-down experiment-matrix security-scan security-deps security-secrets security-images run-identity identity-e2e mail-ui staging-local-deploy staging-local-promote staging-local-rollback staging-local-status staging-local-fixtures hosted-smoke
 
 COMPOSE_FILE ?= infra/compose.yaml
 COMPOSE := docker compose -f $(COMPOSE_FILE)
@@ -8,12 +8,12 @@ install:
 	uv sync --python 3.12
 
 format:
-	uv run ruff format services libs/contracts infra/scripts tests
-	uv run ruff check --fix services libs/contracts infra/scripts tests
+	uv run ruff format services libs/contracts infra/scripts infra/staging tests
+	uv run ruff check --fix services libs/contracts infra/scripts infra/staging tests
 
 lint:
-	uv run ruff format --check services libs/contracts infra/scripts tests
-	uv run ruff check services libs/contracts infra/scripts tests
+	uv run ruff format --check services libs/contracts infra/scripts infra/staging tests
+	uv run ruff check services libs/contracts infra/scripts infra/staging tests
 
 test:
 	uv run pytest services libs/contracts/tests tests -q
@@ -257,12 +257,59 @@ staging-local-down:
 staging-local-reset: staging-local-down
 	rm -rf $(STAGING_DATA_DIR)
 
+# Release-managed local deploys (LM-049): the same infra/staging/deploy.sh the
+# VM runs, with images already tagged on this machine (staging-images-local)
+# and release records under $(STAGING_DATA_DIR)/releases.
+#   make staging-local-deploy [SHA=<40-hex>]   deploy and promote
+#   make staging-local-rollback TARGET=previous|last-known-good|<sha>
+STAGING_SHA ?= $(IMAGE_REVISION)
+STAGING_TARGET ?= previous
+STAGING_DEPLOY = bash infra/staging/deploy.sh --env-file $(STAGING_ENV_FILE) \
+	--secrets-source file:$(STAGING_LOCAL_SOURCE) --image-source local \
+	--data-dir $(STAGING_DATA_DIR) --project-name $(STAGING_PROJECT) \
+	--current-link $(CURDIR)/artifacts/staging/current
+
+staging-local-deploy:
+	$(STAGING_DEPLOY) deploy $(STAGING_SHA) --actor local
+
+staging-local-promote:
+	$(STAGING_DEPLOY) promote $(STAGING_SHA) --actor local
+
+staging-local-rollback:
+	$(STAGING_DEPLOY) rollback $(STAGING_TARGET) --actor local
+
+staging-local-status:
+	$(STAGING_DEPLOY) status
+
+# Hosted smoke suite (LM-050), see tests/hosted/README.md. It runs only against
+# an environment named explicitly in LEDGERMESH_HOSTED_BASE_URL and talks only
+# to that public URL. Per-run fixtures come first, e.g. locally:
+#   make staging-local-fixtures RUN_ID=loc$$(date +%s)
+#   LEDGERMESH_HOSTED_BASE_URL=https://localhost LEDGERMESH_HOSTED_RUN_ID=<id> \
+#     LEDGERMESH_HOSTED_CA_BUNDLE=$(STAGING_DATA_DIR)/caddy/data/caddy/pki/authorities/local/root.crt \
+#     make hosted-smoke
+HOSTED_SMOKE_ARTIFACTS ?= artifacts/hosted-smoke
+
+staging-local-fixtures:
+	$(STAGING_STACK) fixtures $(RUN_ID)
+
+hosted-smoke:
+	@if [ -z "$$LEDGERMESH_HOSTED_BASE_URL" ]; then \
+	  echo "hosted-smoke: set LEDGERMESH_HOSTED_BASE_URL=https://<host> to the environment to test; none is chosen by default" >&2; \
+	  exit 2; \
+	fi
+	mkdir -p $(HOSTED_SMOKE_ARTIFACTS)
+	LEDGERMESH_HOSTED_ARTIFACTS=$${LEDGERMESH_HOSTED_ARTIFACTS:-$(HOSTED_SMOKE_ARTIFACTS)} \
+	  uv run pytest tests/hosted -v -rs -p no:cacheprovider \
+	  --junitxml=$${LEDGERMESH_HOSTED_ARTIFACTS:-$(HOSTED_SMOKE_ARTIFACTS)}/junit.xml
+
 # Prints every gcloud command `provision.sh up` would run, with placeholder
 # billing account and emails; runs nothing.
 staging-provision-dry-run:
 	bash infra/staging/provision.sh up --dry-run \
 	  --billing-account 000000-000000-000000 \
 	  --acme-email ops@example.com --admin-member user:admin@example.com
+
 # Kubernetes on a local kind cluster named lm041 (LM-041). The kubeconfig goes to
 # /tmp/lm041.kubeconfig, so the default kubectl context is never changed.
 # See infra/k8s/README.md.
