@@ -4,6 +4,7 @@ The Wallet and Coordinator are fakes (``httpx.MockTransport``); the session
 clock is a test clock, so expiry is tested without waiting.
 """
 
+from concurrent.futures import ThreadPoolExecutor
 from uuid import uuid4
 
 import httpx
@@ -19,7 +20,7 @@ from services.web.app.guest import (
     SessionCodec,
 )
 from services.web.app.main import app, get_guest_demo, get_upstreams
-from services.web.tests.test_web import REDEMPTION, TIMELINE, FakeServices
+from services.web.tests.test_web import REDEMPTION, REWARDS, TIMELINE, FakeServices
 
 SECRET = b"s" * 32
 
@@ -48,6 +49,7 @@ class GuestServices(FakeServices):
         super().__init__()
         self.handlers["wallet"] = self._wallet
         self.modes: dict[str, str] = {}
+        self.by_key: dict[str, str] = {}
 
     def _wallet(self, request: httpx.Request) -> httpx.Response:
         user_id = request.url.path.rsplit("/", 1)[-1]
@@ -56,7 +58,9 @@ class GuestServices(FakeServices):
     def _coordinator(self, request: httpx.Request) -> httpx.Response:
         if request.method == "POST":
             mode = httpx.Response(200, content=request.content).json()["coordination_mode"]
-            transaction_id = str(uuid4())
+            # Like the Coordinator: one Idempotency-Key is one redemption.
+            key = request.headers["Idempotency-Key"]
+            transaction_id = self.by_key.setdefault(key, str(uuid4()))
             self.modes[transaction_id] = mode
             created = {**REDEMPTION, "transaction_id": transaction_id, "coordination_mode": mode}
             return httpx.Response(202, json=created)
@@ -113,10 +117,11 @@ def start(client: TestClient) -> dict:
     return response.json()
 
 
-def redeem(client: TestClient, mode: str = "saga") -> httpx.Response:
+def redeem(client: TestClient, mode: str = "saga", key: str | None = None) -> httpx.Response:
     return client.post(
         "/api/demo/redemptions",
         json={"reward_id": "reward-coffee", "quantity": 1, "coordination_mode": mode},
+        headers={"Idempotency-Key": key or str(uuid4())},
     )
 
 
@@ -262,9 +267,8 @@ def test_a_tampered_cookie_is_not_a_session(services):
     client = new_client()
     start(client)
     transaction_id = redeem(client).json()["transaction_id"]
-    victim = str(uuid4())
     other_secret = SessionCodec(b"x" * 32)
-    forged = other_secret.encode(GuestSession("guest-" + "0" * 32, 2_000_000_000, (victim,)))
+    forged = other_secret.encode(GuestSession("guest-" + "0" * 32, 2_000_000_000))
 
     client.cookies.set(COOKIE_NAME, forged)
 
@@ -327,6 +331,74 @@ def test_a_session_has_a_fixed_number_of_redemptions(services):
 
     assert results == [202, 202, 202, 429]
     assert client.get("/api/guest-sessions/current").json()["redemptions_left"] == 0
+
+
+def test_replaying_an_old_cookie_does_not_reset_the_limit(services):
+    # The count is kept by the web app, not in the cookie (review on #124).
+    client = new_client()
+    start(client)
+    first_cookie = client.cookies[COOKIE_NAME]
+
+    results = []
+    for _ in range(5):
+        client.cookies.set(COOKIE_NAME, first_cookie)
+        results.append(redeem(client).status_code)
+
+    assert results == [202, 202, 202, 429, 429]
+
+
+def test_concurrent_redemptions_are_all_kept_and_share_the_limit(services):
+    # Two tabs (or two buttons) redeeming at once hold the same cookie.
+    client = new_client()
+    start(client)
+    cookie = client.cookies[COOKIE_NAME]
+    tabs = [new_client() for _ in range(4)]
+    for tab in tabs:
+        tab.cookies.set(COOKIE_NAME, cookie)
+
+    with ThreadPoolExecutor(max_workers=4) as pool:
+        results = list(pool.map(redeem, tabs))
+
+    accepted = [r.json()["transaction_id"] for r in results if r.status_code == 202]
+    assert sorted(r.status_code for r in results) == [202, 202, 202, 429]
+    session = client.get("/api/guest-sessions/current").json()
+    assert sorted(session["transactions"]) == sorted(accepted)
+    for transaction_id in accepted:
+        assert client.get(f"/api/demo/redemptions/{transaction_id}").status_code == 200
+
+
+def test_a_retried_redemption_is_counted_once(services):
+    client = new_client()
+    start(client)
+
+    first = redeem(client, key="same-click")
+    again = redeem(client, key="same-click")
+
+    assert first.json()["transaction_id"] == again.json()["transaction_id"]
+    session = client.get("/api/guest-sessions/current").json()
+    assert session["transactions"] == [first.json()["transaction_id"]]
+    assert session["redemptions_left"] == 2
+
+
+def test_a_rejected_redemption_does_not_use_up_the_limit(services):
+    client = new_client()
+    start(client)
+    services.handlers["coordinator"] = lambda request: httpx.Response(503, json={"title": "down"})
+
+    assert redeem(client).status_code == 502
+
+    session = client.get("/api/guest-sessions/current").json()
+    assert session["transactions"] == []
+    assert session["redemptions_left"] == 3
+
+
+def test_test_rewards_are_not_listed(services):
+    smoke = {**REWARDS[0], "reward_id": "smoke-gh1a1-completed", "name": "Hosted smoke"}
+    services.handlers["catalog"] = lambda request: httpx.Response(200, json=[*REWARDS, smoke])
+
+    listed = new_client().get("/api/rewards").json()
+
+    assert [r["reward_id"] for r in listed] == [r["reward_id"] for r in REWARDS]
 
 
 def test_redemptions_are_rate_limited_per_session():

@@ -205,9 +205,21 @@ def wallet(user_id: UserId, services: Services) -> Any:
     return services.wallet.call("GET", f"/v1/wallets/{user_id}")
 
 
+# Hosted smoke test rewards (tests/hosted, infra/staging/fixtures.py) are real
+# Catalog rows, but they are not for visitors.
+TEST_REWARD_PREFIX = "smoke-"
+
+
 @app.get("/api/rewards")
 def rewards(services: Services) -> Any:
-    return services.catalog.call("GET", "/v1/rewards")
+    listed = services.catalog.call("GET", "/v1/rewards")
+    if not isinstance(listed, list):
+        return listed
+    return [
+        reward
+        for reward in listed
+        if not str(reward.get("reward_id", "")).startswith(TEST_REWARD_PREFIX)
+    ]
 
 
 @app.post("/api/redemptions", status_code=202)
@@ -278,8 +290,8 @@ def _session_view(demo: GuestDemo, session: GuestSession, wallet: Any) -> dict[s
     return {
         "guest_id": session.guest_id,
         "expires_in_seconds": demo.max_age(session),
-        "redemptions_left": max(0, demo.settings.max_redemptions - len(session.transactions)),
-        "transactions": list(session.transactions),
+        "redemptions_left": demo.ledger.left(session),
+        "transactions": list(demo.ledger.transactions(session)),
         "wallet": wallet,
     }
 
@@ -323,35 +335,44 @@ class DemoRedeemRequest(BaseModel):
 def demo_redeem(
     body: DemoRedeemRequest,
     session: Guest,
-    response: Response,
     demo: Demo,
     services: Services,
     idempotency_key: Annotated[str | None, Header(alias="Idempotency-Key", max_length=128)] = None,
 ) -> Any:
     """Redeem as the session's guest. The user id always comes from the session."""
-    if len(session.transactions) >= demo.settings.max_redemptions:
-        raise UserFacingError(
-            429,
-            "Demo limit reached",
-            "This demo session has used all its redemptions. Start a new demo to continue.",
-        )
+    limit_reached = UserFacingError(
+        429,
+        "Demo limit reached",
+        "This demo session has used all its redemptions. Start a new demo to continue.",
+    )
+    if demo.ledger.left(session) == 0:
+        raise limit_reached
     retry_after = demo.redemption_limiter.hit(session.guest_id)
     if retry_after:
         raise _too_many(retry_after, "Too many redemptions. Please wait a moment.")
-    created = services.coordinator.call(
-        "POST",
-        "/v1/redemptions",
-        json={"user_id": session.guest_id, **body.model_dump()},
-        headers={"Idempotency-Key": idempotency_key or str(uuid4())},
-    )
-    _set_session_cookie(response, demo, session.with_transaction(str(created["transaction_id"])))
+    # Reserved before the call, so concurrent requests cannot exceed the limit.
+    if not demo.ledger.reserve(session):
+        raise limit_reached
+    transaction_id = None
+    try:
+        created = services.coordinator.call(
+            "POST",
+            "/v1/redemptions",
+            json={"user_id": session.guest_id, **body.model_dump()},
+            headers={"Idempotency-Key": idempotency_key or str(uuid4())},
+        )
+        transaction_id = str(created["transaction_id"])
+    finally:
+        demo.ledger.finish(session, transaction_id)
     return created
 
 
 @app.get("/api/demo/redemptions/{transaction_id}")
-def demo_redemption(transaction_id: UUID, session: Guest, services: Services) -> dict[str, Any]:
+def demo_redemption(
+    transaction_id: UUID, session: Guest, demo: Demo, services: Services
+) -> dict[str, Any]:
     """One of this guest's own redemptions; any other id is "not found"."""
-    if not session.owns(str(transaction_id)):
+    if not demo.ledger.owns(session, str(transaction_id)):
         raise UserFacingError(
             404, "Redemption not found", "This demo session has no such redemption."
         )

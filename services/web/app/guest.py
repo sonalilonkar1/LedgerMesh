@@ -4,9 +4,11 @@
 and a wallet with demo points. The session lives only in a signed, HTTP-only
 cookie, so the web app keeps no session state of its own:
 
-- the cookie holds the guest id, its expiry, and the transaction ids of the
-  redemptions this session created; it is signed with HMAC-SHA256, so a
-  visitor cannot change any of them or claim another guest's id;
+- the cookie holds only the guest id and its expiry. It is signed with
+  HMAC-SHA256, so a visitor cannot change either or claim another guest's id;
+- the redemptions each guest made are kept by this app (``GuestLedger``), not
+  in the cookie. Replaying an old cookie cannot reset the per-session limit,
+  and two redemptions started at once are both kept;
 - a guest can read only their own wallet and their own redemptions;
 - the session expires after ``WEB_GUEST_SESSION_SECONDS`` (an hour by default).
   Guest records are then unreachable, but they are not deleted: the
@@ -15,8 +17,10 @@ cookie, so the web app keeps no session state of its own:
 - new sessions are rate-limited per client IP, and redemptions per session and
   in total per session, so guest data stays bounded.
 
-The rate limits are kept in memory, per process. That fits the single web
-container in staging; several replicas would each apply their own limits.
+The rate limits and the ledger are kept in memory, per process. That fits the
+single web container in staging; several replicas would each apply their own
+limits. When the web app restarts, open sessions stay valid but their list of
+redemptions starts empty (the redemptions themselves are unaffected).
 """
 
 from __future__ import annotations
@@ -31,7 +35,7 @@ import os
 import secrets
 import time
 from collections.abc import Callable
-from dataclasses import dataclass, field, replace
+from dataclasses import dataclass, field
 from functools import lru_cache
 from threading import Lock
 from uuid import uuid4
@@ -91,15 +95,6 @@ def new_guest_id() -> str:
 class GuestSession:
     guest_id: str
     expires_at: int
-    transactions: tuple[str, ...] = ()
-
-    def owns(self, transaction_id: str) -> bool:
-        return transaction_id in self.transactions
-
-    def with_transaction(self, transaction_id: str) -> GuestSession:
-        if self.owns(transaction_id):
-            return self
-        return replace(self, transactions=(*self.transactions, transaction_id))
 
 
 def _b64encode(data: bytes) -> str:
@@ -121,7 +116,7 @@ class SessionCodec:
         return _b64encode(hmac.new(self._secret, payload.encode(), hashlib.sha256).digest())
 
     def encode(self, session: GuestSession) -> str:
-        document = {"g": session.guest_id, "e": session.expires_at, "t": list(session.transactions)}
+        document = {"g": session.guest_id, "e": session.expires_at}
         payload = _b64encode(json.dumps(document, separators=(",", ":")).encode())
         return f"{payload}.{self._sign(payload)}"
 
@@ -134,11 +129,7 @@ class SessionCodec:
             return None
         try:
             document = json.loads(_b64decode(payload))
-            session = GuestSession(
-                guest_id=str(document["g"]),
-                expires_at=int(document["e"]),
-                transactions=tuple(str(item) for item in document["t"]),
-            )
+            session = GuestSession(guest_id=str(document["g"]), expires_at=int(document["e"]))
         except (ValueError, KeyError, TypeError):
             return None
         if session.expires_at <= self._clock():
@@ -183,12 +174,81 @@ class RateLimiter:
 
 
 @dataclass
+class _GuestRecord:
+    expires_at: int
+    transactions: list[str] = field(default_factory=list)
+    pending: int = 0
+
+
+@dataclass
+class GuestLedger:
+    """The redemptions each guest made, in memory, so the cookie cannot undo them.
+
+    A redemption first reserves a slot (``reserve``), so concurrent requests
+    cannot together exceed ``max_redemptions``; ``finish`` then records its
+    transaction id, or frees the slot if the redemption was not created.
+    """
+
+    max_redemptions: int
+    clock: Callable[[], float] = time.time
+    _guests: dict[str, _GuestRecord] = field(default_factory=dict)
+    _lock: Lock = field(default_factory=Lock)
+
+    def _record(self, session: GuestSession) -> _GuestRecord:
+        # Callers hold the lock. Forget expired guests so the table stays bounded.
+        if len(self._guests) > 10_000:
+            now = self.clock()
+            self._guests = {
+                guest: record for guest, record in self._guests.items() if record.expires_at > now
+            }
+        record = self._guests.get(session.guest_id)
+        if record is None:
+            record = self._guests[session.guest_id] = _GuestRecord(session.expires_at)
+        return record
+
+    def transactions(self, session: GuestSession) -> tuple[str, ...]:
+        with self._lock:
+            return tuple(self._record(session).transactions)
+
+    def owns(self, session: GuestSession, transaction_id: str) -> bool:
+        return transaction_id in self.transactions(session)
+
+    def left(self, session: GuestSession) -> int:
+        with self._lock:
+            record = self._record(session)
+            return max(0, self.max_redemptions - len(record.transactions) - record.pending)
+
+    def reserve(self, session: GuestSession) -> bool:
+        """Take one of the session's redemptions; False when none is left."""
+        with self._lock:
+            record = self._record(session)
+            if len(record.transactions) + record.pending >= self.max_redemptions:
+                return False
+            record.pending += 1
+            return True
+
+    def finish(self, session: GuestSession, transaction_id: str | None) -> None:
+        """End a reservation: record the redemption, or free the slot (None)."""
+        with self._lock:
+            record = self._record(session)
+            record.pending = max(0, record.pending - 1)
+            # A replayed Idempotency-Key returns the same redemption: count it once.
+            if transaction_id is not None and transaction_id not in record.transactions:
+                record.transactions.append(transaction_id)
+
+
+@dataclass
 class GuestDemo:
     settings: GuestSettings
     codec: SessionCodec
     session_limiter: RateLimiter
     redemption_limiter: RateLimiter
     clock: Callable[[], float] = time.time
+    ledger: GuestLedger = None  # type: ignore[assignment]  # set in __post_init__
+
+    def __post_init__(self) -> None:
+        if self.ledger is None:
+            self.ledger = GuestLedger(self.settings.max_redemptions, clock=self.clock)
 
     @classmethod
     def create(cls, settings: GuestSettings) -> GuestDemo:
