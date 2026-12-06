@@ -55,3 +55,61 @@ must use authenticated TLS and protected etcd endpoints.
 The leadership gauges register in LM-034's shared Prometheus registry and are
 served alongside application metrics by the Coordinator's existing `/metrics`
 route.
+
+## LM-040 minority-partition test
+
+Run the end-to-end partition test against the local Compose stack (it starts
+the Coordinator, its follower, Wallet and Catalog, and seeds the baseline data):
+
+```bash
+make etcd-minority-smoke
+```
+
+The script:
+
+1. Finds the Coordinator holding the lease and records its fencing token (the
+   leader key's etcd `create_revision`).
+2. Detaches the Wallet from the backend network and creates a 2PC redemption
+   for `user-alice` / `reward-coffee`. The leader's prepare fails, it durably
+   decides abort, and the abort cannot be delivered, so the redemption stays
+   `ABORT_DECIDED`. The script checks that state before going on. No test hook
+   in the services is needed to hold it there.
+3. Disconnects the leader container from the backend network, cutting it off
+   from all three etcd members. While it is still disconnected, it probes the
+   isolated Coordinator from inside its container: `/metrics` must report
+   `ledgermesh_coordinator_leader 0` and `POST /v1/redemptions` must return
+   HTTP 503. A Coordinator that exits on lease loss also passes.
+4. Checks the follower reports `leader=1` with a strictly larger fencing token.
+5. Reattaches the Wallet. The new leader must finish the in-flight redemption as
+   `ABORTED` with exactly one terminal transition, and Wallet must record it as
+   `ABORTED`.
+6. Creates a fresh redemption on the new leader, which must reach `COMMITTED`.
+   Its prepare carries the new token, so Wallet's high-water mark advances.
+7. Sends a Wallet prepare with the old leader's real token and expects HTTP 409
+   `urn:ledgermesh:wallet:stale-fencing-token`.
+8. Reconnects the old leader (with its Compose DNS alias) and checks it stays a
+   follower.
+
+A cleanup trap reconnects the Wallet and the old leader if any step fails. The
+test is separate from `make check` because it changes the local Compose network
+and waits for lease expiry.
+
+The script recreates the four containers on every run, so it does not reuse
+one that an earlier run disconnected, and it makes every HTTP call from inside
+the Compose network, so it does not depend on host ports.
+
+Known limitations, found while running this test:
+
+- A Coordinator that is disconnected and reconnected comes back with a new IP,
+  so the database connections in its pool are dead. Without TCP keepalives or
+  timeouts on those connections, a thread that reuses one blocks until the
+  operating system gives up, which can take hours. In one run, the Coordinator
+  kept its lease across a short disconnect, still reported `leader=1` and
+  accepted new redemptions, but its 2PC recovery loop had stopped. Setting
+  libpq keepalives and `tcp_user_timeout` on the Coordinator's engine would
+  bound this.
+- If the leader is cut off while it holds a per-transaction advisory lock in
+  the Coordinator database, that session stays open until the database notices
+  the dead peer, and the new leader cannot drive that transaction until then.
+  Detaching the Wallet makes each attempt fail fast, so the lock is held only
+  briefly in this test.

@@ -182,7 +182,7 @@ timestamp, the mode, the user count and a random suffix.
 
 | File | Contents |
 |---|---|
-| `run.json` | Settings, validity, problems and warnings, starting balances, git commit, times, final outcomes, invariant violations |
+| `run.json` | Settings, validity, problems and warnings, starting balances, git commit, times (`started_at`, `finished_at` when the load stopped, `settled_at` when every transaction had settled), final outcomes, invariant violations |
 | `submissions.jsonl` | One line per redemption request sent, with how creation ended and the final state |
 | `faults.jsonl` | One line per fault step, with offsets from the load start |
 | `locust_stats.csv`, `locust_stats_history.csv` | Request counts and latency |
