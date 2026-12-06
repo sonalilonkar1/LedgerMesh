@@ -551,7 +551,13 @@ The web app (`services/web`, LM-051) serves the public landing page at `/` and a
 
 - **Container:** `web` runs from the Coordinator image (every image holds every service's code) with `uvicorn services.web.app.main:app` on port 8080. It is on the `proxy` network only: Caddy reaches it, and it calls the Coordinator, Wallet and Catalog by their service names. It has no database, no Kafka and no egress.
 - **Routes:** Caddy forwards only the routes in §2. The seeded-user console stays private, and Wallet's `PUT /v1/guest-wallets/{guest_id}` is reached only by the web app over `proxy`.
-- **Sessions:** a signed, HTTP-only, `Secure`, `SameSite=Lax` cookie that lasts one hour. A guest sees only their own wallet and redemptions. New sessions are limited per client IP, and redemptions per session (10 a minute, 20 in all). Caddy replaces any `X-Forwarded-For` the client sends, so the per-IP limit uses the real client address. The limits are kept in memory in the one `web` container.
+- **Sessions:** a signed, HTTP-only, `Secure`, `SameSite=Lax` cookie that lasts one hour. A guest sees only their own wallet and redemptions. New sessions are limited per client IP, and redemptions per session (10 a minute, 20 in all). Caddy replaces any `X-Forwarded-For` the client sends, so the per-IP limit uses the real client address. The limits and each guest's list of redemptions are kept in memory in the one `web` container, not in the cookie, so replaying an old cookie does not reset them.
+- **Rewards:** staging is not seeded (§8), so `stack.sh up` runs `infra/staging/demo_rewards.py` inside the `catalog` container on every deploy, the same way as the smoke fixtures.
+  - It creates four `demo-*` rewards (100 to 900 points) with 1,000,000 units each.
+  - When one falls below 500,000 available units, it tops that reward back up to 1,000,000. Total and available stock grow by the same amount, so reserved units do not change.
+  - It never touches another reward. `stack.sh demo-rewards` runs it by hand.
+  - The demo's reward list hides the smoke suite's `smoke-*` test rewards.
+- **Raw API:** The gateway has always exposed the raw API too (`POST /v1/redemptions` and `GET /wallet/v1/wallets/{user_id}`, LM-048). The demo's limits and guest isolation apply only to the web app's API, so someone calling the raw API directly is not held to them.
 - **Guest data** expires with the session but is never deleted, because the invariant checks (LM-031) need every redemption's wallet records.
 - **Rollback:** the Caddyfile and compose file are part of each release bundle (`deploy.sh`), so rolling back restores the matching web app and gateway routes.
 - **Check:** `stack.sh verify health` fetches `https://<site>/` and expects the landing page.

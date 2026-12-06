@@ -48,11 +48,14 @@ The page doesn't hard-code the list of states. Final states are shown as succeed
 | `POST /api/demo/redemptions` | redeem as this guest (`reward_id`, `quantity` 1 to 5, `coordination_mode`) |
 | `GET /api/demo/redemptions/{transaction_id}` | status and timeline, only for this guest's own redemptions |
 
-- The session lives in the `ledgermesh_guest` cookie: HTTP-only, `SameSite=Lax`, signed with HMAC-SHA256 using `WEB_SESSION_SECRET`. It holds the guest id, the expiry and the guest's transaction ids, so a visitor cannot change them or claim another guest's id. Anything else gets **401**.
+- The session lives in the `ledgermesh_guest` cookie: HTTP-only, `SameSite=Lax`, signed with HMAC-SHA256 using `WEB_SESSION_SECRET`. It holds only the guest id and the expiry, so a visitor cannot change them or claim another guest's id. Anything else gets **401**.
+- The web app itself keeps each guest's list of redemptions, in memory, not the cookie. Replaying an old cookie therefore cannot reset the 20-redemption limit. Each redemption reserves its slot before it is sent, so redemptions made at the same time (two tabs, two buttons) are all kept and still share the limit. A retried request with the same `Idempotency-Key` counts once, and a request the Coordinator rejects does not use a slot up. If the web app restarts, open sessions stay valid, but their list of redemptions starts empty.
 - The session lasts an hour. Guest records are then unreachable, but not deleted: the invariant checks (LM-031) need every redemption's wallet records.
 - Rate limits, in memory per process: 10 new sessions a minute per client IP, 10 redemptions a minute per session and 20 per session in all. Over a limit the API answers **429** with `Retry-After`.
 - The console's endpoints refuse guest ids, so a guest's data is reachable only through their own cookie.
 - Wallet creates the guest wallet with `PUT /v1/guest-wallets/{guest_id}`. It is idempotent and never public.
+- `GET /api/rewards` hides the hosted smoke suite's test rewards (`smoke-*`). In staging the demo's own rewards (`demo-*`) are created on every deploy; see [staging §15](deployment/staging.md#15-landing-page-and-guest-demo).
+- The gateway has always exposed the raw API too (`POST /v1/redemptions` and `GET /wallet/v1/wallets/{user_id}`, LM-048). The demo's limits and guest isolation apply only to the web app's API, so someone calling the raw API directly is not held to them.
 
 | Setting | Default | |
 |---|---|---|
@@ -88,4 +91,4 @@ Stack traces and internal details are written to this app's log, never to the re
 - input validation;
 - forwarded problems, hidden 5xx bodies, unreachable services, and unexpected errors with no trace or secrets in the response.
 
-`services/web/tests/test_guest.py` covers the guest demo: signed and tampered cookies, expiry, one guest unable to read another's wallet or redemptions, the rate limits and the redemption cap, the required secret outside local and test, and the happy path from **Try Demo** to a finished redemption.
+`services/web/tests/test_guest.py` covers the guest demo: signed and tampered cookies, expiry, one guest unable to read another's wallet or redemptions, the rate limits and the redemption cap (including a replayed cookie, concurrent redemptions and retries), the required secret outside local and test, and the happy path from **Try Demo** to a finished redemption.
