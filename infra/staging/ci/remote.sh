@@ -126,8 +126,7 @@ case "$COMMAND" in
   fixtures)
     [[ ${#REST[@]} -eq 1 && "${REST[0]}" =~ ^[a-z0-9]{6,40}$ ]] \
       || die "fixtures needs exactly one run id of 6-40 lowercase letters and digits"
-    upload_bundle HEAD
-    run_remote fixtures "${REST[0]}"
+    run_agent fixtures "${REST[0]}"
     ;;
   logs)
     out="${REST[0]:-}"

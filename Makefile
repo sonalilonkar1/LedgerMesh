@@ -281,32 +281,6 @@ staging-local-rollback:
 staging-local-status:
 	$(STAGING_DEPLOY) status
 
-<<<<<<< HEAD
-<<<<<<< HEAD
-# Prints every gcloud command `provision.sh up` would run, with placeholder
-# billing account and emails; runs nothing.
-staging-provision-dry-run:
-	bash infra/staging/provision.sh up --dry-run \
-	  --billing-account 000000-000000-000000 \
-	  --acme-email ops@example.com --admin-member user:admin@example.com
-# Kubernetes on a local kind cluster named lm041 (LM-041). The kubeconfig goes to
-# /tmp/lm041.kubeconfig, so the default kubectl context is never changed.
-# See infra/k8s/README.md.
-k8s-up:
-	bash infra/k8s/kind-up.sh
-
-k8s-smoke:
-	bash infra/k8s/smoke.sh
-
-k8s-down:
-	bash infra/k8s/kind-down.sh
-=======
-# Per-run fixtures for the hosted smoke suite (LM-050): smoke-<RUN_ID>-* wallets
-# and rewards in the running local stack.
-staging-local-fixtures:
-	$(STAGING_STACK) fixtures $(RUN_ID)
->>>>>>> b5a9c42 (feat(infra): add per-run hosted smoke fixtures (LM-050))
-=======
 # Hosted smoke suite (LM-050), see tests/hosted/README.md. It runs only against
 # an environment named explicitly in LEDGERMESH_HOSTED_BASE_URL and talks only
 # to that public URL. Per-run fixtures come first, e.g. locally:
@@ -335,4 +309,15 @@ staging-provision-dry-run:
 	bash infra/staging/provision.sh up --dry-run \
 	  --billing-account 000000-000000-000000 \
 	  --acme-email ops@example.com --admin-member user:admin@example.com
->>>>>>> 22c2ea3 (feat(test): add hosted smoke suite (LM-050))
+
+# Kubernetes on a local kind cluster named lm041 (LM-041). The kubeconfig goes to
+# /tmp/lm041.kubeconfig, so the default kubectl context is never changed.
+# See infra/k8s/README.md.
+k8s-up:
+	bash infra/k8s/kind-up.sh
+
+k8s-smoke:
+	bash infra/k8s/smoke.sh
+
+k8s-down:
+	bash infra/k8s/kind-down.sh
