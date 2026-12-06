@@ -125,6 +125,17 @@ def test_the_demo_page_and_its_files_are_served(client: httpx.Client):
         assert asset.status_code == 200, f"GET /static/{name}: HTTP {asset.status_code}"
 
 
+def test_the_demo_lists_its_own_rewards_and_no_test_rewards(client: httpx.Client):
+    # infra/staging/demo_rewards.py creates them on every deploy.
+    response = client.get("/api/rewards")
+    assert response.status_code == 200, f"GET /api/rewards: HTTP {response.status_code}"
+    listed = {reward["reward_id"]: reward for reward in response.json()}
+    for reward_id in ("demo-coffee", "demo-movie", "demo-book", "demo-earbuds"):
+        assert reward_id in listed, f"{reward_id} is missing from the demo"
+        assert listed[reward_id]["available_inventory"] > 0, f"{reward_id} is sold out"
+    assert not [r for r in listed if r.startswith("smoke-")], "test rewards are listed"
+
+
 def test_a_guest_redeems_with_a_saga_and_with_2pc(fixtures_ready: Settings, guests):
     reward = fixtures_ready.fixture_id("guest-demo")
     guest = guests()
