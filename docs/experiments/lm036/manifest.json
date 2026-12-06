@@ -2,7 +2,7 @@
   "label": "Preliminary: 5 users, 30s runs, 3 trials per cell, one machine. Not a capacity or latency benchmark.",
   "generated_at": "2026-12-06T05:38:03+00:00",
   "consolidated": true,
-  "artifacts_url": null,
+  "artifacts_url": "https://drive.google.com/file/d/1L1EZ7spfOB_ysR5w8it3k7xa4UvPhTAl/view?usp=sharing",
   "sources": [
     {
       "run": "20261206T041027Z",

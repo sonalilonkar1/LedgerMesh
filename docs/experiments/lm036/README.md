@@ -22,7 +22,7 @@ The set was assembled with `tests/experiments/consolidate.py` from three runs, e
 
 The 12 trials these re-runs replaced stay in `manifest.json` under `superseded`, with their run IDs and problems: 3 were invalid (2 `coordinator-kill` Saga trials stuck in `COMPENSATING`, 1 `balance-race` Saga trial still draining at 60 s) and 9 were valid trials of the same cells that are replaced together with them. Nothing was edited.
 
-`artifacts_url` links the raw run directories (Locust CSVs, submissions, fault logs) once they are uploaded. They are not committed.
+The raw run directories (Locust CSVs, submissions, fault logs) are not committed. They are in one archive, [`lm036-raw.tgz`](https://drive.google.com/file/d/1L1EZ7spfOB_ysR5w8it3k7xa4UvPhTAl/view?usp=sharing), which holds the three run directories above; it is also recorded as `artifacts_url` in `manifest.json`. Each row's `run_dir` starts with the directory it lives in.
 
 ## Results
 
