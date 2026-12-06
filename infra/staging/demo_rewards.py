@@ -1,0 +1,135 @@
+"""Rewards for the public guest demo (LM-051).
+
+Staging is not seeded (infra/scripts/seed.py refuses outside local and test),
+so without this the demo would list only the hosted smoke suite's fixtures.
+``stack.sh up`` runs this file on every deploy, piped into ``python -`` inside
+the running ``catalog`` container, so it uses Catalog's own image, schema and
+database credentials (the same way as fixtures.py):
+
+    stack.sh demo-rewards
+
+Rules:
+
+- Only ``demo-*`` rewards are written; no other row is read or changed.
+- A missing demo reward is inserted. An existing one keeps its history.
+- Restock: when a demo reward falls below ``RESTOCK_BELOW`` available units,
+  ``total_inventory`` and ``available_inventory`` both grow by the same amount,
+  back to ``STOCK`` available. Reserved units (total minus available) do not
+  change, and ``version`` is bumped, so a reservation running at the same time
+  retries against the new row (services/catalog/app/repository.py).
+- Rows are never deleted: reservations refer to them.
+- Refuses unless ``LEDGERMESH_ENV`` is staging, local or test.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import sys
+from dataclasses import dataclass
+
+ALLOWED_ENVIRONMENTS = frozenset({"staging", "local", "test"})
+PREFIX = "demo-"
+# A guest has 1,000 points and at most 20 redemptions of up to 5 units each;
+# new guests are rate-limited per client. A million units lasts a long time,
+# and every deploy restocks.
+STOCK = 1_000_000
+RESTOCK_BELOW = STOCK // 2
+
+
+@dataclass(frozen=True)
+class DemoReward:
+    reward_id: str
+    name: str
+    point_cost: int
+
+
+REWARDS = (
+    DemoReward("demo-coffee", "Coffee voucher", 100),
+    DemoReward("demo-movie", "Movie ticket", 250),
+    DemoReward("demo-book", "Paperback book", 400),
+    DemoReward("demo-earbuds", "Wireless earbuds", 900),
+)
+
+
+def require_environment() -> str:
+    environment = os.environ.get("LEDGERMESH_ENV", "")
+    if environment not in ALLOWED_ENVIRONMENTS:
+        raise SystemExit(
+            f"demo-rewards: refusing to run with LEDGERMESH_ENV={environment!r}; "
+            f"allowed: {', '.join(sorted(ALLOWED_ENVIRONMENTS))}"
+        )
+    return environment
+
+
+def ensure(url: str | None = None) -> dict[str, list[str]]:
+    """Insert missing demo rewards and restock low ones, in one transaction."""
+    require_environment()
+    if not all(reward.reward_id.startswith(PREFIX) for reward in REWARDS):
+        raise ValueError(f"every demo reward id must start with {PREFIX}")
+
+    # Imported here so the pure parts above work without the service code.
+    from sqlalchemy import create_engine, func, insert, select, update
+
+    from services.catalog.app.db.schema import rewards
+    from services.catalog.app.repository import database_url
+
+    ids = [reward.reward_id for reward in REWARDS]
+    engine = create_engine(url or database_url())
+    try:
+        with engine.begin() as connection:
+            existing = set(
+                connection.execute(
+                    select(rewards.c.reward_id).where(rewards.c.reward_id.in_(ids))
+                ).scalars()
+            )
+            missing = [reward for reward in REWARDS if reward.reward_id not in existing]
+            if missing:
+                connection.execute(
+                    insert(rewards),
+                    [
+                        {
+                            "reward_id": reward.reward_id,
+                            "name": reward.name,
+                            "point_cost": reward.point_cost,
+                            "total_inventory": STOCK,
+                            "available_inventory": STOCK,
+                        }
+                        for reward in missing
+                    ],
+                )
+            restocked = connection.execute(
+                update(rewards)
+                .where(
+                    rewards.c.reward_id.in_(ids),
+                    rewards.c.available_inventory < RESTOCK_BELOW,
+                )
+                .values(
+                    total_inventory=rewards.c.total_inventory
+                    + (STOCK - rewards.c.available_inventory),
+                    available_inventory=STOCK,
+                    version=rewards.c.version + 1,
+                    updated_at=func.now(),
+                )
+                .returning(rewards.c.reward_id)
+            ).scalars()
+            restocked = sorted(restocked)
+    finally:
+        engine.dispose()
+    return {"created": sorted(r.reward_id for r in missing), "restocked": restocked}
+
+
+def main() -> int:
+    try:
+        result = ensure()
+    except Exception as error:
+        cause = getattr(error, "orig", None) or error
+        first = (str(cause).strip().splitlines() or [""])[0][:300]
+        print(f"demo-rewards: {type(error).__name__}: {first}", file=sys.stderr)
+        return 1
+    print(json.dumps(result))
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

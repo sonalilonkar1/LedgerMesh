@@ -20,6 +20,9 @@
 #                       (LM-050): fixtures.py runs inside the running wallet
 #                       and catalog containers with each one's own database
 #                       credentials, and only inserts smoke-<run_id>-* rows.
+#   demo-rewards        Create the guest demo's demo-* rewards in the running
+#                       catalog container, and restock them when low (LM-051).
+#                       `up` runs it too.
 #   restart             Restart every container (data is kept).
 #   down                Stop and remove the containers. Data on --data-dir is
 #                       kept; this script never deletes data.
@@ -112,7 +115,7 @@ phase() {
 }
 
 usage() {
-  sed -n '2,54p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'
+  sed -n '2,57p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'
 }
 
 field() {
@@ -300,6 +303,14 @@ create_fixtures() {
     compose exec -T "$service" python - "$service" --run-id "$run_id" <"$SCRIPT_DIR/fixtures.py" \
       || die "$service fixtures for run $run_id failed"
   done
+}
+
+create_demo_rewards() {
+  # Like fixtures.py: Catalog's own image, schema and credentials (LM-051).
+  [[ -f "$SCRIPT_DIR/demo_rewards.py" ]] || die "$SCRIPT_DIR/demo_rewards.py is missing"
+  log "creating and restocking the guest demo rewards"
+  compose exec -T catalog python - <"$SCRIPT_DIR/demo_rewards.py" \
+    || die "the guest demo rewards could not be created"
 }
 
 # ---- checks ------------------------------------------------------------------------
@@ -692,6 +703,8 @@ case "$COMMAND" in
     verify_topics
     phase services
     compose up -d --wait --wait-timeout "$WAIT_TIMEOUT" --remove-orphans "${DATA_TIER[@]}" "${GATEWAY_TIER[@]}"
+    phase demo-rewards
+    create_demo_rewards
     # `compose up --wait` rejects containers whose health check is disabled,
     # so the workers start without it; `verify workers` checks them below.
     phase workers
@@ -725,6 +738,7 @@ case "$COMMAND" in
     ;;
   collect-logs) resolve_images optional; collect_logs "${CMD_ARGS[0]:-}" ;;
   fixtures) resolve_images optional; create_fixtures "${CMD_ARGS[0]:-}" ;;
+  demo-rewards) resolve_images optional; create_demo_rewards ;;
   restart) resolve_images optional; compose restart ;;
   down) resolve_images optional; compose down --remove-orphans ;;
   *) usage >&2; die "unknown command: $COMMAND" ;;
