@@ -52,6 +52,7 @@ FIXTURE_REWARDS = {
     "conflict": (100, 1),
     "insufficient": (100, 5),
     "sold-out": (100, 0),
+    "guest-demo": (100, 10),
 }
 
 TERMINAL_STATUSES = frozenset({"COMPLETED", "FAILED", "COMPENSATED", "COMMITTED", "ABORTED"})
