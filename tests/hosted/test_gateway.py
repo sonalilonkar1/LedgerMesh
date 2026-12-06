@@ -104,6 +104,25 @@ DENIED = [
     ("GET", "/wallet/v1/wallets/../../internal/v1/2pc/in-doubt"),
     ("GET", f"/v1/redemptions/{TX}/../../internal/v1/2pc/in-doubt"),
     ("GET", "/catalog/v1/rewards/.hidden"),
+    # LM-051: the web app's seeded-user console and its API stay private, and
+    # so do guest-wallet creation and the Coordinator's timeline route.
+    ("GET", "/console"),
+    ("GET", "/static/console.html"),
+    ("GET", "/static/app.js"),
+    ("GET", "/static/index.html"),
+    ("GET", "/api/users/user-alice/wallet"),
+    ("POST", "/api/redemptions"),
+    ("GET", f"/api/redemptions/{TX}"),
+    ("GET", "/api/guest-sessions"),
+    ("PUT", "/api/guest-sessions/current"),
+    ("GET", "/api/demo/redemptions"),
+    ("GET", "/api/demo/redemptions/not-a-uuid"),
+    ("DELETE", f"/api/demo/redemptions/{TX}"),
+    ("PUT", "/wallet/v1/guest-wallets/guest-0123456789abcdef0123456789abcdef"),
+    ("PUT", "/v1/guest-wallets/guest-0123456789abcdef0123456789abcdef"),
+    ("GET", f"/v1/redemptions/{TX}/transitions"),
+    ("POST", "/"),
+    ("GET", "/index.html"),
 ]
 
 
