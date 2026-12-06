@@ -139,3 +139,15 @@ def test_workload_mismatch_marks_cell_not_comparable():
 
     assert result["workload_consistent"] is False
     assert result["comparable"] is False
+
+
+def test_invariant_violation_is_not_reported_as_correct():
+    rows = [_row(trial=1), _row(trial=2), _row(trial=3)]
+    rows[1]["invariant_violations"] = ["INV-07"]
+    rows[1]["unresolved"] = {"tx-2": "REQUESTED"}
+    result = summarize(rows)[0]
+
+    assert result["correctness_trials"] == 3
+    assert result["correctness_pass_rate"] == 0.666667
+    assert result["invariant_violations"] == 1
+    assert result["non_terminal_transactions"] == 1

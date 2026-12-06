@@ -89,6 +89,16 @@ def _valid_rows(
     return valid, excluded
 
 
+def _correctness(row: dict[str, Any]) -> tuple[bool, int, int, int]:
+    violations = row.get("invariant_violations") or []
+    unresolved = row.get("unresolved") or {}
+    problems = row.get("problems") or []
+    conflicts = sum("conflict" in str(problem).lower() for problem in problems)
+    non_terminal = len(unresolved) if isinstance(unresolved, dict) else int(bool(unresolved))
+    passed = not violations and not conflicts and not non_terminal
+    return passed, len(violations), conflicts, non_terminal
+
+
 def summarize(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
     valid_rows, excluded = _valid_rows(rows)
     valid_ids = {id(row) for row in valid_rows}
@@ -121,6 +131,16 @@ def summarize(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
             and len(cell_rows) >= REQUIRED_TRIALS
             and len(signatures) <= 1,
         }
+        correctness = [_correctness(row) for row in cell_rows]
+        item["correctness_trials"] = len(correctness)
+        item["correctness_pass_rate"] = (
+            round(sum(value[0] for value in correctness) / len(correctness), 6)
+            if correctness
+            else None
+        )
+        item["invariant_violations"] = sum(value[1] for value in correctness)
+        item["conflicting_terminal_outcomes"] = sum(value[2] for value in correctness)
+        item["non_terminal_transactions"] = sum(value[3] for value in correctness)
         for metric in METRICS:
             values = _numbers(cell_rows, metric)
             item[f"{metric}_n"] = len(values)
@@ -334,14 +354,36 @@ def write_charts(cells: list[dict[str, Any]], out: Path) -> list[str]:
             for mode in ("two_phase_commit", "saga")
         ],
     )
-    charts["blocking-compensation.svg"] = _bar_chart(
-        "Blocking versus compensation",
-        "observed units",
+    charts["blocking-seconds.svg"] = _bar_chart(
+        "2PC prepared-lock blocking",
+        "seconds",
         [
-            ("2PC blocking", *value("last-unit-race", "two_phase_commit", "blocking_seconds_avg")),
-            ("Saga compensation", *value("last-unit-race", "saga", "compensations")),
+            ("2PC", *value("last-unit-race", "two_phase_commit", "blocking_seconds_avg")),
+            ("baseline", *value("baseline", "two_phase_commit", "blocking_seconds_avg")),
         ],
     )
+    charts["compensation-actions.svg"] = _bar_chart(
+        "Saga compensation actions",
+        "actions",
+        [
+            ("last-unit", *value("last-unit-race", "saga", "compensations")),
+            ("baseline", *value("baseline", "saga", "compensations")),
+        ],
+    )
+    charts["correctness.svg"] = _bar_chart(
+        "Correctness pass rate",
+        "rate",
+        [
+            (
+                f"{configuration}/{mode}",
+                cell.get("correctness_pass_rate"),
+                cell.get("correctness_pass_rate"),
+                cell.get("correctness_pass_rate"),
+            )
+            for (configuration, mode), cell in lookup.items()
+        ],
+    )
+    (out / "blocking-compensation.svg").unlink(missing_ok=True)
     for name, content in charts.items():
         (out / name).write_text(content + "\n")
     return list(charts)
@@ -408,15 +450,21 @@ def render_markdown(
         "",
         (
             "| Configuration | Mode | Valid n | Cell valid | Protocol comparison | "
-            "Acceptance | Business success | Throughput/s | Latency s | Outage s | "
-            "Healthy s | Blocking s | Retries | Compensations |"
+            "Correctness | Invariants | Conflicts | Non-terminal | Acceptance | "
+            "Business success | Throughput/s | Latency s | Outage s | Healthy s | "
+            "Blocking s | Retries | Compensations |"
         ),
-        "|---|---|---:|:---:|:---|---:|---:|---:|---:|---:|---:|---:|---:|---:|",
+        (
+            "|---|---|---:|:---:|:---|---:|---:|---:|---:|---:|---:|---:|"
+            "---:|---:|---:|---:|---:|---:|"
+        ),
     ]
     for cell in cells:
         lines.append(
             "| {configuration} | {mode} | {valid_trials} | {comparable} | "
             "{protocol_comparison} | "
+            "{correctness_pass_rate} | {invariant_violations} | "
+            "{conflicting_terminal_outcomes} | {non_terminal_transactions} | "
             "{acceptance_rate_mean} | {business_success_rate_mean} | "
             "{throughput_success_per_second_mean} | {latency_seconds_avg_mean} | "
             "{outage_seconds_avg_mean} | {time_to_healthy_seconds_avg_mean} | "
@@ -426,6 +474,10 @@ def render_markdown(
                 valid_trials=cell["valid_trials"],
                 comparable=cell["comparable"],
                 protocol_comparison=cell["protocol_comparison"],
+                correctness_pass_rate=_fmt(cell["correctness_pass_rate"]),
+                invariant_violations=cell["invariant_violations"],
+                conflicting_terminal_outcomes=cell["conflicting_terminal_outcomes"],
+                non_terminal_transactions=cell["non_terminal_transactions"],
                 acceptance_rate_mean=_fmt(cell["acceptance_rate_mean"]),
                 business_success_rate_mean=_fmt(cell["business_success_rate_mean"]),
                 throughput_success_per_second_mean=_fmt(cell["throughput_success_per_second_mean"]),
