@@ -1,27 +1,10 @@
 {
   "label": "Preliminary: 5 users, 30s runs, 3 trials per cell, one machine. Not a capacity or latency benchmark.",
-  "trials": 45,
-  "valid": false,
-  "invalid_trials": [
-    {
-      "configuration": "last-unit-race",
-      "mode": "saga",
-      "trial": 2,
-      "problems": [
-        "56 transactions never settled: {'COMPENSATING': 14, 'RESERVING_INVENTORY': 5, 'DEDUCTING_POINTS': 37}",
-        "invariant violated: INV-07: 38 redemptions remain non-terminal after the test: saga COMPENSATING=12, saga DEDUCTING_POINTS=23, saga RESERVING_INVENTORY=3"
-      ]
-    },
-    {
-      "configuration": "last-unit-race",
-      "mode": "saga",
-      "trial": 3,
-      "problems": [
-        "541 transactions never settled: {'COMPENSATING': 10, 'DEDUCTING_POINTS': 523, 'RESERVING_INVENTORY': 8}",
-        "invariant violated: INV-07: 389 redemptions remain non-terminal after the test: saga COMPENSATING=19, saga DEDUCTING_POINTS=370"
-      ]
-    }
-  ],
+  "consolidated": true,
+  "trials": 48,
+  "valid": true,
+  "invalid_trials": [],
+  "superseded_trials": 12,
   "cells": [
     {
       "configuration": "baseline",
@@ -30,17 +13,17 @@
       "valid_trials": 3,
       "throughput_success_per_second": {
         "n": 3,
-        "mean": 2.917461,
-        "min": 2.893425,
-        "max": 2.945746,
-        "stdev": 0.026418
+        "mean": 3.04644,
+        "min": 3.012341,
+        "max": 3.074931,
+        "stdev": 0.03167
       },
       "acceptance_rate": {
         "n": 3,
-        "mean": 0.996377,
-        "min": 0.98913,
+        "mean": 1.0,
+        "min": 1.0,
         "max": 1.0,
-        "stdev": 0.006276
+        "stdev": 0.0
       },
       "business_success_rate": {
         "n": 3,
@@ -51,10 +34,10 @@
       },
       "latency_seconds_avg": {
         "n": 3,
-        "mean": 0.137283,
-        "min": 0.1298,
-        "max": 0.151553,
-        "stdev": 0.012363
+        "mean": 0.101511,
+        "min": 0.094174,
+        "max": 0.10952,
+        "stdev": 0.007695
       },
       "outage_seconds_avg": {
         "n": 0,
@@ -72,10 +55,10 @@
       },
       "blocking_seconds_avg": {
         "n": 3,
-        "mean": 0.034899,
-        "min": 0.033365,
-        "max": 0.036636,
-        "stdev": 0.001645
+        "mean": 0.027281,
+        "min": 0.025609,
+        "max": 0.028686,
+        "stdev": 0.001556
       },
       "retries": {
         "n": 0,
@@ -99,31 +82,31 @@
       "valid_trials": 3,
       "throughput_success_per_second": {
         "n": 3,
-        "mean": 3.156063,
-        "min": 3.10825,
-        "max": 3.201844,
-        "stdev": 0.04683
+        "mean": 3.140007,
+        "min": 3.062309,
+        "max": 3.180889,
+        "stdev": 0.067319
       },
       "acceptance_rate": {
         "n": 3,
-        "mean": 0.996667,
-        "min": 0.99,
+        "mean": 1.0,
+        "min": 1.0,
         "max": 1.0,
-        "stdev": 0.005774
+        "stdev": 0.0
       },
       "business_success_rate": {
         "n": 3,
-        "mean": 0.993464,
-        "min": 0.980392,
+        "mean": 1.0,
+        "min": 1.0,
         "max": 1.0,
-        "stdev": 0.011321
+        "stdev": 0.0
       },
       "latency_seconds_avg": {
         "n": 3,
-        "mean": 0.791708,
-        "min": 0.751975,
-        "max": 0.81962,
-        "stdev": 0.035338
+        "mean": 0.760297,
+        "min": 0.653547,
+        "max": 0.826284,
+        "stdev": 0.093305
       },
       "outage_seconds_avg": {
         "n": 0,
@@ -168,17 +151,17 @@
       "valid_trials": 3,
       "throughput_success_per_second": {
         "n": 3,
-        "mean": 2.100232,
-        "min": 2.016982,
-        "max": 2.21131,
-        "stdev": 0.100108
+        "mean": 2.113429,
+        "min": 2.041742,
+        "max": 2.214262,
+        "stdev": 0.089877
       },
       "acceptance_rate": {
         "n": 3,
-        "mean": 0.69822,
-        "min": 0.673684,
-        "max": 0.712644,
-        "stdev": 0.021358
+        "mean": 0.711889,
+        "min": 0.65625,
+        "max": 0.771084,
+        "stdev": 0.0575
       },
       "business_success_rate": {
         "n": 3,
@@ -189,31 +172,31 @@
       },
       "latency_seconds_avg": {
         "n": 3,
-        "mean": 0.405482,
-        "min": 0.153014,
-        "max": 0.670835,
-        "stdev": 0.259151
+        "mean": 0.3261,
+        "min": 0.101803,
+        "max": 0.763887,
+        "stdev": 0.379173
       },
       "outage_seconds_avg": {
         "n": 3,
-        "mean": 8.615,
-        "min": 8.006,
-        "max": 9.298,
-        "stdev": 0.649171
+        "mean": 8.522333,
+        "min": 8.125,
+        "max": 8.989,
+        "stdev": 0.436153
       },
       "time_to_healthy_seconds_avg": {
         "n": 3,
-        "mean": 2.557667,
-        "min": 2.048,
-        "max": 3.062,
-        "stdev": 0.507021
+        "mean": 2.301,
+        "min": 2.05,
+        "max": 2.559,
+        "stdev": 0.254572
       },
       "blocking_seconds_avg": {
         "n": 3,
-        "mean": 0.065189,
-        "min": 0.034303,
-        "max": 0.119666,
-        "stdev": 0.047319
+        "mean": 0.037451,
+        "min": 0.034179,
+        "max": 0.04198,
+        "stdev": 0.00405
       },
       "retries": {
         "n": 0,
@@ -237,17 +220,17 @@
       "valid_trials": 3,
       "throughput_success_per_second": {
         "n": 3,
-        "mean": 2.273266,
-        "min": 2.201238,
-        "max": 2.38656,
-        "stdev": 0.099314
+        "mean": 2.239568,
+        "min": 2.145854,
+        "max": 2.334282,
+        "stdev": 0.094218
       },
       "acceptance_rate": {
         "n": 3,
-        "mean": 0.716561,
-        "min": 0.693069,
-        "max": 0.737864,
-        "stdev": 0.022478
+        "mean": 0.724675,
+        "min": 0.676768,
+        "max": 0.752577,
+        "stdev": 0.041676
       },
       "business_success_rate": {
         "n": 3,
@@ -258,24 +241,24 @@
       },
       "latency_seconds_avg": {
         "n": 3,
-        "mean": 1.283953,
-        "min": 1.129134,
-        "max": 1.40344,
-        "stdev": 0.140525
+        "mean": 1.061559,
+        "min": 0.787938,
+        "max": 1.237514,
+        "stdev": 0.240174
       },
       "outage_seconds_avg": {
         "n": 3,
-        "mean": 8.120667,
-        "min": 8.027,
-        "max": 8.196,
-        "stdev": 0.085979
+        "mean": 9.000333,
+        "min": 8.563,
+        "max": 9.606,
+        "stdev": 0.541493
       },
       "time_to_healthy_seconds_avg": {
         "n": 3,
-        "mean": 2.124667,
-        "min": 2.036,
-        "max": 2.298,
-        "stdev": 0.150124
+        "mean": 2.223333,
+        "min": 2.058,
+        "max": 2.312,
+        "stdev": 0.143309
       },
       "blocking_seconds_avg": {
         "n": 0,
@@ -306,10 +289,10 @@
       "valid_trials": 3,
       "throughput_success_per_second": {
         "n": 3,
-        "mean": 2.399555,
-        "min": 2.30034,
-        "max": 2.466892,
-        "stdev": 0.087733
+        "mean": 2.538429,
+        "min": 2.495463,
+        "max": 2.605948,
+        "stdev": 0.059194
       },
       "acceptance_rate": {
         "n": 3,
@@ -320,38 +303,38 @@
       },
       "business_success_rate": {
         "n": 3,
-        "mean": 0.936661,
-        "min": 0.934211,
-        "max": 0.938272,
-        "stdev": 0.002157
+        "mean": 0.939741,
+        "min": 0.939024,
+        "max": 0.941176,
+        "stdev": 0.001242
       },
       "latency_seconds_avg": {
         "n": 3,
-        "mean": 0.425745,
-        "min": 0.399104,
-        "max": 0.467741,
-        "stdev": 0.036805
+        "mean": 0.367094,
+        "min": 0.352494,
+        "max": 0.377016,
+        "stdev": 0.012913
       },
       "outage_seconds_avg": {
         "n": 3,
-        "mean": 5.551333,
-        "min": 5.449,
-        "max": 5.653,
-        "stdev": 0.102002
+        "mean": 5.538,
+        "min": 5.371,
+        "max": 5.632,
+        "stdev": 0.145007
       },
       "time_to_healthy_seconds_avg": {
         "n": 3,
-        "mean": 0.064,
-        "min": 0.02,
-        "max": 0.132,
-        "stdev": 0.059733
+        "mean": 0.01,
+        "min": 0.007,
+        "max": 0.012,
+        "stdev": 0.002646
       },
       "blocking_seconds_avg": {
         "n": 3,
-        "mean": 0.0357,
-        "min": 0.029731,
-        "max": 0.04126,
-        "stdev": 0.005775
+        "mean": 0.027517,
+        "min": 0.026795,
+        "max": 0.028348,
+        "stdev": 0.000782
       },
       "retries": {
         "n": 0,
@@ -375,45 +358,45 @@
       "valid_trials": 3,
       "throughput_success_per_second": {
         "n": 3,
-        "mean": 2.996642,
-        "min": 2.622184,
-        "max": 3.213368,
-        "stdev": 0.325629
+        "mean": 3.201361,
+        "min": 3.17662,
+        "max": 3.239601,
+        "stdev": 0.033591
       },
       "acceptance_rate": {
         "n": 3,
-        "mean": 0.996032,
-        "min": 0.988095,
+        "mean": 0.993587,
+        "min": 0.990196,
         "max": 1.0,
-        "stdev": 0.006873
+        "stdev": 0.005557
       },
       "business_success_rate": {
         "n": 3,
-        "mean": 0.986928,
-        "min": 0.980392,
-        "max": 1.0,
-        "stdev": 0.011321
+        "mean": 0.974291,
+        "min": 0.952381,
+        "max": 0.990099,
+        "stdev": 0.019585
       },
       "latency_seconds_avg": {
         "n": 3,
-        "mean": 0.995688,
-        "min": 0.809167,
-        "max": 1.3186,
-        "stdev": 0.280771
+        "mean": 0.82826,
+        "min": 0.809222,
+        "max": 0.853145,
+        "stdev": 0.022538
       },
       "outage_seconds_avg": {
         "n": 3,
-        "mean": 5.593333,
-        "min": 5.532,
-        "max": 5.696,
-        "stdev": 0.089473
+        "mean": 5.588,
+        "min": 5.562,
+        "max": 5.613,
+        "stdev": 0.025515
       },
       "time_to_healthy_seconds_avg": {
         "n": 3,
-        "mean": 0.006,
-        "min": 0.005,
-        "max": 0.007,
-        "stdev": 0.001
+        "mean": 0.003333,
+        "min": 0.003,
+        "max": 0.004,
+        "stdev": 0.000577
       },
       "blocking_seconds_avg": {
         "n": 0,
@@ -444,52 +427,52 @@
       "valid_trials": 3,
       "throughput_success_per_second": {
         "n": 3,
-        "mean": 2.154562,
-        "min": 1.917016,
-        "max": 2.281224,
-        "stdev": 0.205872
+        "mean": 2.252197,
+        "min": 2.138483,
+        "max": 2.343979,
+        "stdev": 0.104489
       },
       "acceptance_rate": {
         "n": 3,
-        "mean": 0.996491,
-        "min": 0.989474,
+        "mean": 1.0,
+        "min": 1.0,
         "max": 1.0,
-        "stdev": 0.006077
+        "stdev": 0.0
       },
       "business_success_rate": {
         "n": 3,
-        "mean": 0.71661,
-        "min": 0.670455,
-        "max": 0.744681,
-        "stdev": 0.040282
+        "mean": 0.732288,
+        "min": 0.702128,
+        "max": 0.757895,
+        "stdev": 0.028161
       },
       "latency_seconds_avg": {
         "n": 3,
-        "mean": 2.13824,
-        "min": 1.263735,
-        "max": 3.102396,
-        "stdev": 0.922603
+        "mean": 2.035223,
+        "min": 1.458705,
+        "max": 2.535978,
+        "stdev": 0.542618
       },
       "outage_seconds_avg": {
         "n": 3,
-        "mean": 8.526,
-        "min": 8.312,
-        "max": 8.946,
-        "stdev": 0.363753
+        "mean": 8.345667,
+        "min": 8.152,
+        "max": 8.595,
+        "stdev": 0.226686
       },
       "time_to_healthy_seconds_avg": {
         "n": 3,
-        "mean": 2.301333,
-        "min": 2.042,
-        "max": 2.812,
-        "stdev": 0.442268
+        "mean": 2.066,
+        "min": 1.824,
+        "max": 2.317,
+        "stdev": 0.246623
       },
       "blocking_seconds_avg": {
         "n": 3,
-        "mean": 0.038632,
-        "min": 0.028298,
-        "max": 0.04827,
-        "stdev": 0.010004
+        "mean": 0.033827,
+        "min": 0.030324,
+        "max": 0.04042,
+        "stdev": 0.005713
       },
       "retries": {
         "n": 0,
@@ -513,45 +496,45 @@
       "valid_trials": 3,
       "throughput_success_per_second": {
         "n": 3,
-        "mean": 3.146938,
-        "min": 3.129247,
-        "max": 3.179547,
-        "stdev": 0.028275
+        "mean": 3.170901,
+        "min": 3.159815,
+        "max": 3.185626,
+        "stdev": 0.013285
       },
       "acceptance_rate": {
         "n": 3,
-        "mean": 1.0,
-        "min": 1.0,
+        "mean": 0.996599,
+        "min": 0.989796,
         "max": 1.0,
-        "stdev": 0.0
+        "stdev": 0.005891
       },
       "business_success_rate": {
         "n": 3,
-        "mean": 1.0,
-        "min": 1.0,
+        "mean": 0.9967,
+        "min": 0.990099,
         "max": 1.0,
-        "stdev": 0.0
+        "stdev": 0.005716
       },
       "latency_seconds_avg": {
         "n": 3,
-        "mean": 2.144024,
-        "min": 1.989528,
-        "max": 2.300681,
-        "stdev": 0.155588
+        "mean": 2.163434,
+        "min": 2.06962,
+        "max": 2.278961,
+        "stdev": 0.106346
       },
       "outage_seconds_avg": {
         "n": 3,
-        "mean": 8.441667,
-        "min": 8.225,
-        "max": 8.641,
-        "stdev": 0.208541
+        "mean": 8.144667,
+        "min": 7.986,
+        "max": 8.361,
+        "stdev": 0.194037
       },
       "time_to_healthy_seconds_avg": {
         "n": 3,
-        "mean": 2.129333,
-        "min": 2.044,
-        "max": 2.3,
-        "stdev": 0.147802
+        "mean": 1.895667,
+        "min": 1.799,
+        "max": 2.076,
+        "stdev": 0.156308
       },
       "blocking_seconds_avg": {
         "n": 0,
@@ -577,15 +560,15 @@
     },
     {
       "configuration": "kafka-kill",
-      "mode": "saga",
+      "mode": "two_phase_commit",
       "trials": 3,
       "valid_trials": 3,
       "throughput_success_per_second": {
         "n": 3,
-        "mean": 2.889591,
-        "min": 2.858393,
-        "max": 2.927695,
-        "stdev": 0.035163
+        "mean": 3.01448,
+        "min": 2.9687,
+        "max": 3.081214,
+        "stdev": 0.059112
       },
       "acceptance_rate": {
         "n": 3,
@@ -603,24 +586,93 @@
       },
       "latency_seconds_avg": {
         "n": 3,
-        "mean": 8.604446,
-        "min": 8.181874,
-        "max": 8.859068,
-        "stdev": 0.368515
+        "mean": 0.124699,
+        "min": 0.122716,
+        "max": 0.128666,
+        "stdev": 0.003435
       },
       "outage_seconds_avg": {
         "n": 3,
-        "mean": 20.67,
-        "min": 20.296,
-        "max": 20.874,
-        "stdev": 0.324339
+        "mean": 19.810667,
+        "min": 19.605,
+        "max": 20.134,
+        "stdev": 0.283451
       },
       "time_to_healthy_seconds_avg": {
         "n": 3,
-        "mean": 14.644,
-        "min": 14.271,
-        "max": 14.86,
-        "stdev": 0.324372
+        "mean": 13.763667,
+        "min": 13.536,
+        "max": 14.135,
+        "stdev": 0.324315
+      },
+      "blocking_seconds_avg": {
+        "n": 3,
+        "mean": 0.035903,
+        "min": 0.034316,
+        "max": 0.036989,
+        "stdev": 0.001405
+      },
+      "retries": {
+        "n": 0,
+        "mean": null,
+        "min": null,
+        "max": null,
+        "stdev": null
+      },
+      "compensations": {
+        "n": 0,
+        "mean": null,
+        "min": null,
+        "max": null,
+        "stdev": null
+      }
+    },
+    {
+      "configuration": "kafka-kill",
+      "mode": "saga",
+      "trials": 3,
+      "valid_trials": 3,
+      "throughput_success_per_second": {
+        "n": 3,
+        "mean": 2.970932,
+        "min": 2.952697,
+        "max": 3.005801,
+        "stdev": 0.030208
+      },
+      "acceptance_rate": {
+        "n": 3,
+        "mean": 0.9967,
+        "min": 0.990099,
+        "max": 1.0,
+        "stdev": 0.005716
+      },
+      "business_success_rate": {
+        "n": 3,
+        "mean": 0.9967,
+        "min": 0.990099,
+        "max": 1.0,
+        "stdev": 0.005716
+      },
+      "latency_seconds_avg": {
+        "n": 3,
+        "mean": 7.915047,
+        "min": 7.799756,
+        "max": 8.001847,
+        "stdev": 0.104014
+      },
+      "outage_seconds_avg": {
+        "n": 3,
+        "mean": 20.602667,
+        "min": 20.571,
+        "max": 20.627,
+        "stdev": 0.028711
+      },
+      "time_to_healthy_seconds_avg": {
+        "n": 3,
+        "mean": 14.455,
+        "min": 14.337,
+        "max": 14.526,
+        "stdev": 0.102893
       },
       "blocking_seconds_avg": {
         "n": 0,
@@ -651,31 +703,31 @@
       "valid_trials": 3,
       "throughput_success_per_second": {
         "n": 3,
-        "mean": 0.027939,
-        "min": 0.025817,
-        "max": 0.029192,
-        "stdev": 0.001847
+        "mean": 0.028121,
+        "min": 0.025661,
+        "max": 0.02974,
+        "stdev": 0.002166
       },
       "acceptance_rate": {
         "n": 3,
-        "mean": 0.99949,
-        "min": 0.998471,
-        "max": 1.0,
-        "stdev": 0.000883
+        "mean": 0.998459,
+        "min": 0.99841,
+        "max": 0.998542,
+        "stdev": 7.2e-05
       },
       "business_success_rate": {
         "n": 3,
-        "mean": 0.002026,
-        "min": 0.001531,
-        "max": 0.00241,
-        "stdev": 0.00045
+        "mean": 0.001543,
+        "min": 0.00146,
+        "max": 0.001592,
+        "stdev": 7.2e-05
       },
       "latency_seconds_avg": {
         "n": 3,
-        "mean": 1.160915,
-        "min": 0.885601,
-        "max": 1.37714,
-        "stdev": 0.251041
+        "mean": 0.887178,
+        "min": 0.834498,
+        "max": 0.918091,
+        "stdev": 0.045851
       },
       "outage_seconds_avg": {
         "n": 0,
@@ -693,10 +745,10 @@
       },
       "blocking_seconds_avg": {
         "n": 3,
-        "mean": 0.057727,
-        "min": 0.04341,
-        "max": 0.070001,
-        "stdev": 0.013413
+        "mean": 0.043822,
+        "min": 0.041579,
+        "max": 0.045086,
+        "stdev": 0.001948
       },
       "retries": {
         "n": 0,
@@ -720,31 +772,31 @@
       "valid_trials": 3,
       "throughput_success_per_second": {
         "n": 3,
-        "mean": 0.0115,
-        "min": 0.010733,
-        "max": 0.012453,
+        "mean": 0.010823,
+        "min": 0.009906,
+        "max": 0.011649,
         "stdev": 0.000875
       },
       "acceptance_rate": {
         "n": 3,
-        "mean": 0.998532,
-        "min": 0.997881,
-        "max": 0.999025,
-        "stdev": 0.000588
+        "mean": 0.998876,
+        "min": 0.998452,
+        "max": 0.999562,
+        "stdev": 0.0006
       },
       "business_success_rate": {
         "n": 3,
-        "mean": 0.00045,
-        "min": 0.000425,
-        "max": 0.000488,
-        "stdev": 3.3e-05
+        "mean": 0.000391,
+        "min": 0.000347,
+        "max": 0.000438,
+        "stdev": 4.6e-05
       },
       "latency_seconds_avg": {
         "n": 3,
-        "mean": 32.669891,
-        "min": 31.286007,
-        "max": 33.527168,
-        "stdev": 1.209829
+        "mean": 33.759624,
+        "min": 32.366378,
+        "max": 36.052419,
+        "stdev": 2.000904
       },
       "outage_seconds_avg": {
         "n": 0,
@@ -789,31 +841,31 @@
       "valid_trials": 3,
       "throughput_success_per_second": {
         "n": 3,
-        "mean": 0.028602,
-        "min": 0.027861,
-        "max": 0.029524,
-        "stdev": 0.000846
+        "mean": 0.028331,
+        "min": 0.027462,
+        "max": 0.029221,
+        "stdev": 0.00088
       },
       "acceptance_rate": {
         "n": 3,
-        "mean": 0.999275,
-        "min": 0.997826,
+        "mean": 0.998863,
+        "min": 0.998155,
         "max": 1.0,
-        "stdev": 0.001255
+        "stdev": 0.000995
       },
       "business_success_rate": {
         "n": 3,
-        "mean": 0.001957,
-        "min": 0.001764,
-        "max": 0.002179,
-        "stdev": 0.000209
+        "mean": 0.001704,
+        "min": 0.00157,
+        "max": 0.001848,
+        "stdev": 0.000139
       },
       "latency_seconds_avg": {
         "n": 3,
-        "mean": 1.14758,
-        "min": 1.042071,
-        "max": 1.276504,
-        "stdev": 0.118958
+        "mean": 2.814998,
+        "min": 0.98051,
+        "max": 6.383407,
+        "stdev": 3.090742
       },
       "outage_seconds_avg": {
         "n": 0,
@@ -831,10 +883,10 @@
       },
       "blocking_seconds_avg": {
         "n": 3,
-        "mean": 0.057209,
-        "min": 0.052489,
-        "max": 0.064113,
-        "stdev": 0.006112
+        "mean": 0.04968,
+        "min": 0.045398,
+        "max": 0.055282,
+        "stdev": 0.005072
       },
       "retries": {
         "n": 0,
@@ -855,34 +907,34 @@
       "configuration": "last-unit-race",
       "mode": "saga",
       "trials": 3,
-      "valid_trials": 1,
+      "valid_trials": 3,
       "throughput_success_per_second": {
         "n": 3,
-        "mean": 0.009994,
-        "min": 0.00987,
-        "max": 0.010079,
-        "stdev": 0.00011
+        "mean": 0.010129,
+        "min": 0.009623,
+        "max": 0.010577,
+        "stdev": 0.00048
       },
       "acceptance_rate": {
         "n": 3,
-        "mean": 0.997894,
-        "min": 0.995713,
-        "max": 0.999254,
-        "stdev": 0.001908
+        "mean": 0.998445,
+        "min": 0.997947,
+        "max": 0.99906,
+        "stdev": 0.000566
       },
       "business_success_rate": {
         "n": 3,
-        "mean": 0.000398,
-        "min": 0.000373,
-        "max": 0.000429,
-        "stdev": 2.9e-05
+        "mean": 0.000514,
+        "min": 0.00047,
+        "max": 0.000558,
+        "stdev": 4.4e-05
       },
       "latency_seconds_avg": {
         "n": 3,
-        "mean": 41.069856,
-        "min": 35.905459,
-        "max": 49.267889,
-        "stdev": 7.179195
+        "mean": 37.884504,
+        "min": 35.280323,
+        "max": 41.123883,
+        "stdev": 2.973114
       },
       "outage_seconds_avg": {
         "n": 0,
@@ -914,10 +966,10 @@
       },
       "compensations": {
         "n": 3,
-        "mean": 69.0,
-        "min": 57.0,
-        "max": 79.0,
-        "stdev": 11.135529
+        "mean": 73.333333,
+        "min": 68.0,
+        "max": 77.0,
+        "stdev": 4.725816
       }
     },
     {
@@ -927,10 +979,10 @@
       "valid_trials": 3,
       "throughput_success_per_second": {
         "n": 3,
-        "mean": 3.140309,
-        "min": 3.125977,
-        "max": 3.159857,
-        "stdev": 0.017532
+        "mean": 3.222531,
+        "min": 3.179954,
+        "max": 3.250975,
+        "stdev": 0.037561
       },
       "acceptance_rate": {
         "n": 3,
@@ -941,17 +993,17 @@
       },
       "business_success_rate": {
         "n": 3,
-        "mean": 0.993399,
-        "min": 0.990099,
+        "mean": 0.983879,
+        "min": 0.961538,
         "max": 1.0,
-        "stdev": 0.005716
+        "stdev": 0.019971
       },
       "latency_seconds_avg": {
         "n": 3,
-        "mean": 0.825182,
-        "min": 0.812161,
-        "max": 0.84941,
-        "stdev": 0.021001
+        "mean": 0.819813,
+        "min": 0.789097,
+        "max": 0.85234,
+        "stdev": 0.03166
       },
       "outage_seconds_avg": {
         "n": 0,
@@ -996,10 +1048,10 @@
       "valid_trials": 3,
       "throughput_success_per_second": {
         "n": 3,
-        "mean": 3.108713,
-        "min": 3.069406,
-        "max": 3.167363,
-        "stdev": 0.051764
+        "mean": 3.229119,
+        "min": 3.188776,
+        "max": 3.253302,
+        "stdev": 0.035167
       },
       "acceptance_rate": {
         "n": 3,
@@ -1010,17 +1062,17 @@
       },
       "business_success_rate": {
         "n": 3,
-        "mean": 0.993464,
-        "min": 0.980392,
-        "max": 1.0,
-        "stdev": 0.011321
+        "mean": 0.977282,
+        "min": 0.970874,
+        "max": 0.990099,
+        "stdev": 0.0111
       },
       "latency_seconds_avg": {
         "n": 3,
-        "mean": 0.873407,
-        "min": 0.826586,
-        "max": 0.960239,
-        "stdev": 0.075276
+        "mean": 0.847434,
+        "min": 0.835147,
+        "max": 0.86189,
+        "stdev": 0.013503
       },
       "outage_seconds_avg": {
         "n": 0,

@@ -80,6 +80,19 @@ Every metric that can be missing has a status column next to it. A blank or 0 ne
 
 Metrics are read per endpoint from `/metrics` (the four APIs, and the three Saga workers in Saga mode) and compared sample by sample, using exact names (`…_total`, `…_sum`, `…_count`), never name prefixes. A counter that goes down is treated as a restart, the same rule as Prometheus `increase()`.
 
+## Combining runs
+
+A cell that needs another attempt (an invalid trial, or a changed setting) is re-run with `--only`. To publish one final result set instead of several summaries, combine the runs:
+
+```bash
+uv run python -m tests.experiments.consolidate \
+  --base artifacts/experiments/<full run> \
+  --replace artifacts/experiments/<re-run> [--replace ...] \
+  --out docs/experiments/lm036 [--artifacts-url <link>]
+```
+
+Each `--replace` run takes over the cells (configuration and mode) it contains, and must have as many trials per cell as the base. The replaced trials are not in the results; `manifest.json` lists them under `superseded` with their run IDs and problems, and lists every source run with its commit and matrix file hash. No row is edited: each keeps its values and gets a `source_run` column.
+
 ## Outputs
 
 Results go to `artifacts/experiments/<UTC-run>/`:
