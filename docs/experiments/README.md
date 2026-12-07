@@ -83,12 +83,8 @@ How to read it:
   ends `ABORTED` in 2PC, and `FAILED` in Saga, where the deduction is
   rejected first. To keep
   successes coming for longer, use `--think-time 1-2`.
-- **What makes a run valid.** These three lines must read as shown:
-  - `Unresolved … {}`
-  - `Invariant violations: 0`
-  - exit status `0`
-
-  Exit status `2` means the run cannot be trusted. The reasons are in the
+- **What makes a run valid.** `Unresolved … {}`, `Invariant violations: 0`
+  and exit status `0`. Exit status `2` means the run cannot be trusted. The reasons are in the
   run's `run.json`.
 - **`never_created`** counts requests that never got a transaction ID, for
   example because the HTTP call itself failed.
@@ -157,7 +153,7 @@ and for the reasons behind each comparison label.
 | Baseline latency | 0.10 s vs 0.76 s |
 | Baseline successes/s | 3.05 vs 3.14 |
 | Kafka outage latency | 0.12 s vs 7.92 s (2PC does not use Kafka on its critical path) |
-| Last-unit race | Saga ran 73 compensations per trial and needed 64–73 s to settle, against 4–6 s for 2PC |
+| Last-unit race | Saga ran 73 compensations per trial and needed 64 to 73 s to settle, against 4 to 6 s for 2PC |
 
 **The fault rows are limited.** The participant-fault rows
 (`coordinator-kill`, `wallet-pause`, `catalog-stop`) take a 2PC participant

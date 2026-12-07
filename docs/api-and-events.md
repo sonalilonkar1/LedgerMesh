@@ -46,8 +46,8 @@ variable shown, for example `WEB_PORT=18080 make infra-up`.
 | Identity API | 8005 | `IDENTITY_PORT` |
 | Web app | 8080 | `WEB_PORT` |
 | Kafka (from the host) | 29092 | `KAFKA_PORT` |
-| etcd members | 23791–23793 | `ETCD_PORT_1..3` |
-| PostgreSQL: coordinator, wallet, catalog, audit_ledger, identity | 54321–54325 | `<SERVICE>_DB_PORT` |
+| etcd members | 23791, 23792, 23793 | `ETCD_PORT_1..3` |
+| PostgreSQL: coordinator, wallet, catalog, audit_ledger, identity | 54321 to 54325 | `<SERVICE>_DB_PORT` |
 | Prometheus | 9090 | `PROMETHEUS_PORT` |
 | Alertmanager | 9093 | `ALERTMANAGER_PORT` |
 | Grafana | 3000 | `GRAFANA_PORT` |
@@ -94,7 +94,7 @@ The Coordinator, Wallet, Catalog and Audit Ledger use the shared safeguards
 |---|---|---|
 | GET | `/health` | `{"status":"ok","service":"coordinator"}` |
 | GET | `/metrics` | Prometheus |
-| POST | `/v1/redemptions` | Body `{user_id, reward_id, quantity, coordination_mode}`, where `coordination_mode` is `two_phase_commit` or `saga`. Needs an `Idempotency-Key` header (1–128 characters). Returns `202` with `status: REQUESTED`. The same key and body return the same transaction; the same key with a different body returns `409`. Returns `503` with `Retry-After: 2` on a Coordinator that is not the leader. |
+| POST | `/v1/redemptions` | Body `{user_id, reward_id, quantity, coordination_mode}`, where `coordination_mode` is `two_phase_commit` or `saga`. Needs an `Idempotency-Key` header (1 to 128 characters). Returns `202` with `status: REQUESTED`. The same key and body return the same transaction; the same key with a different body returns `409`. Returns `503` with `Retry-After: 2` on a Coordinator that is not the leader. |
 | GET | `/v1/redemptions/{transaction_id}` | Current status |
 | GET | `/v1/redemptions/{transaction_id}/transitions` | Transition history, used by the web app. Not routed by the staging gateway. |
 | GET | `/internal/v1/redemptions/{transaction_id}/transitions` | The same history, internal only |
@@ -169,7 +169,7 @@ reading `redemption.events`, not from `POST /v1/audit-events`. The
 | POST | `/v1/auth/logout` | Returns `204` |
 | GET | `/v1/me` | Needs a signed-in user |
 | GET | `/v1/sessions/introspect` | Needs a signed-in user |
-| GET | `/v1/operator/auth-events` | Operator role only. Query `limit` (1–200) and `before_id`. |
+| GET | `/v1/operator/auth-events` | Operator role only. Query `limit` (1 to 200) and `before_id`. |
 
 Write routes need `Content-Type: application/json` (otherwise `415`). Every
 `/v1/*` response is `Cache-Control: no-store`.
@@ -315,7 +315,7 @@ Each message carries the reason in `lm-dlq-reason`.
 
 There is one PostgreSQL 17 per service. In Compose, the user and the database
 both have the service's name, the password is `ledgermesh_dev`, and the host
-ports are 54321–54325. Schemas, constraints and migrations are in the
+ports are 54321 to 54325. Schemas, constraints and migrations are in the
 [database guide](database.md).
 
 Each service reads `<SERVICE>_DATABASE_URL` first, then `DATABASE_URL`, for

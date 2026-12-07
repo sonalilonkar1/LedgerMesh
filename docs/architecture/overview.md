@@ -77,18 +77,16 @@ Arrows out of a topic are consumer groups.
   take part in 2PC (`infra/compose.yaml`).
 - **API and worker are separate processes.** Each of Wallet, Catalog and the
   Coordinator has an HTTP API and a Saga worker that share one database. The
-  Audit Ledger has an API and a Kafka consumer.
-  - **Locally,** the APIs run in Compose, and the Wallet, Catalog and audit
-    workers run on the host (`make run-wallet-saga`, `make run-catalog-saga`,
-    `make run-audit-consumer`).
-  - **The local Coordinator is a special case.** Leadership is on in
-    Compose, so the Compose Coordinator API also runs the Coordinator Saga
-    worker inside its own process while it is the leader
-    (`services/coordinator/app/main.py`). `make run-coordinator-saga` starts
-    a second, standalone one on the host. The experiment harness expects that
-    one, because it reads its metrics on port 9103.
-  - **In staging and Kubernetes,** every worker is its own container (leadership
-    is off there, so the Coordinator API does not run one).
+  Audit Ledger has an API and a Kafka consumer. Locally, the APIs run in
+  Compose and the Wallet, Catalog and audit workers run on the host
+  (`make run-wallet-saga`, `make run-catalog-saga`, `make run-audit-consumer`).
+  The Coordinator is a special case. Leadership is on in Compose, so the
+  Compose Coordinator API also runs the Coordinator Saga worker inside its own
+  process while it is the leader (`services/coordinator/app/main.py`).
+  `make run-coordinator-saga` starts a second, standalone one on the host,
+  which the experiment harness expects because it reads its metrics on port
+  9103. In staging and Kubernetes every worker is its own container, and
+  leadership is off, so the Coordinator API does not run one.
 - **The Coordinator Saga worker also publishes the Coordinator's outbox,** and
   that includes the 2PC audit events. If it isn't running, 2PC outcomes are
   still correct, but they don't reach the Audit Ledger until it starts
@@ -195,12 +193,10 @@ sequenceDiagram
   PostgreSQL prepared transaction from prepare until commit or abort. That is
   the time measured as "blocking seconds" in the experiments.
 - **Who starts it.** `POST /v1/redemptions` only records the request. The
-  workflow is started by one of two things:
-  - the Coordinator's recovery loop, which picks up `REQUESTED` rows every
-    `COORDINATOR_RECOVERY_INTERVAL_SECONDS` (5 s in Compose);
-  - locally, `POST /internal/v1/redemptions/{id}/execute-2pc`.
-
-  In staging, the public 2PC path therefore takes up to about 5 s.
+  Coordinator's recovery loop then picks up `REQUESTED` rows every
+  `COORDINATOR_RECOVERY_INTERVAL_SECONDS` (5 s in Compose), so in staging a
+  public 2PC redemption starts within about 5 s. Locally you can also start
+  one straight away with `POST /internal/v1/redemptions/{id}/execute-2pc`.
 - **Audit.** The only 2PC audit event is the terminal `redemption.committed`
   or `redemption.aborted`. It goes through the outbox, so an Audit Ledger
   outage never blocks or reverses the outcome.
@@ -319,13 +315,10 @@ sequenceDiagram
   row and its outgoing events in one database transaction. Kafka delivers at
   least once. Duplicates are dropped by the inbox, and a business effect
   happens at most once.
-- **Matching results to commands.** The Coordinator accepts a result only if
-  all of these hold (`services/coordinator/app/saga.py`):
-  - its `causation_id` is the current command;
-  - its correlation ID, workflow step and aggregate match;
-  - its fencing token equals the command's.
-
-  A result for an older step, or for a finished saga, is ignored. Any other
+- **Matching results to commands.** The Coordinator accepts a result only
+  when its `causation_id` is the current command, its correlation ID,
+  workflow step and aggregate match, and its fencing token equals the
+  command's (`services/coordinator/app/saga.py`). A result for an older step, or for a finished saga, is ignored. Any other
   mismatched result goes to the dead-letter topic.
 - **Partition keys.** Commands are keyed by the aggregate (`user_id` or
   `reward_id`), so commands for one wallet or one reward are applied in order.
@@ -415,10 +408,8 @@ sequenceDiagram
   others answer `503` with `Retry-After: 2`.
 - **The fencing token** is the leader key's etcd `create_revision`. Wallet
   and Catalog store the highest token they have seen and reject anything
-  lower:
-  - a 2PC call gets `409`;
-  - a Saga command gets a `*_rejected` result with reason
-    `stale_fencing_token`.
+  lower: a 2PC call gets `409`, and a Saga command gets a `*_rejected` result
+  with reason `stale_fencing_token`.
 - **Enabled only in local Compose** (`COORDINATOR_LEADERSHIP_ENABLED=true`).
   Staging and Kubernetes run one Coordinator with leadership off, so tokens
   are 0 there.
@@ -455,7 +446,7 @@ the topics and the four workers produced these results:
 | 2PC `reward-coffee` | `REQUESTED → PREPARING → COMMIT_DECIDED → COMMITTED` | 10000 → 9900 |
 | Saga `reward-coffee` | `REQUESTED → DEDUCTING_POINTS → POINTS_DEDUCTED → RESERVING_INVENTORY → COMPLETED` | 9900 → 9800 |
 | Saga `reward-last-unit`, twice | first `… → COMPLETED`; second `… → RESERVING_INVENTORY → COMPENSATING → COMPENSATED` | 9800 → 9300 (−500 −500 +500) |
-| 2PC before seeding | `REQUESTED → PREPARING → ABORT_DECIDED → ABORTED` (wallet not found) | — |
+| 2PC before seeding | `REQUESTED → PREPARING → ABORT_DECIDED → ABORTED` (wallet not found) | no wallet yet |
 
 After these runs, `make metrics-invariants` reported 0 for `INV-01` to
 `INV-06` and `prepared_leak`.

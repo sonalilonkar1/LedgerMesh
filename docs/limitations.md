@@ -6,11 +6,11 @@ Status as of 2026-12-06.
 
 ## Delivery status
 
-### Core scope (phases 1–6)
+### Core scope (phases 1 to 6)
 
-Every core issue is done: foundation (LM-001–006), core services
-(LM-007–011), 2PC (LM-012–017), Saga (LM-018–025), reliability
-(LM-026–031, LM-045), and evaluation (LM-032–037). The 2PC versus Saga
+Every core issue is done: foundation (LM-001 to LM-006), core services
+(LM-007 to LM-011), 2PC (LM-012 to LM-017), Saga (LM-018 to LM-025),
+reliability (LM-026 to LM-031, and LM-045), and evaluation (LM-032 to LM-037). The 2PC versus Saga
 results and analysis are in [experiments](experiments/README.md).
 
 ### Stretch goals (phase 7) and extras
@@ -21,7 +21,7 @@ results and analysis are in [experiments](experiments/README.md).
 | LM-039 | Fencing tokens reject a stale Coordinator | **Done**, with the limit below | [fencing](fencing.md) |
 | LM-040 | etcd minority partition and Coordinator failover | **Done** (`make etcd-minority-smoke`) | [leadership](leadership.md#lm-040-minority-partition-test) |
 | LM-041 | Kubernetes manifests | **Done.** Verified on kind, single node. | [infra/k8s](../infra/k8s/README.md) |
-| LM-046–050 | Contract CI, immutable images, hosted staging, auto-deploy and rollback, hosted smoke suite | **Done** | [staging runbook](deployment/staging.md) |
+| LM-046 to LM-050 | Contract CI, immutable images, hosted staging, auto-deploy and rollback, hosted smoke suite | **Done** | [staging runbook](deployment/staging.md) |
 | LM-051 | Public landing page and guest demo | **Done** | [web](web.md) |
 | LM-052 | Passwordless email sign-in | **Done.** Local only (see below). | [authentication](authentication.md) |
 | LM-053 | Operational and workflow alerting | **Done** (#122); the staging email drill has not been run | [alerts](runbooks/alerts.md) |
@@ -49,7 +49,7 @@ From [the LM-037 analysis](experiments/lm037/analysis.md#exclusions-and-limitati
   participant but only the Saga HTTP API. Those rows are not a like-for-like
   comparison. Only `kafka-kill` hits both modes the same way.
 - **Offered load differs in the contention scenarios.** Saga answers with a
-  fast `202`, so the same closed-loop users send it 3–4 times as many
+  fast `202`, so the same closed-loop users send it 3 to 4 times as many
   requests. Its latency there is mostly queueing.
 - **Retries never fired.** `retries` is 0 in every Saga cell, because no
   handler failed. The retry path is tested by unit and integration tests,

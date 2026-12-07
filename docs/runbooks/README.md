@@ -99,18 +99,14 @@ the Coordinator sends COMMIT or ABORT. It never gives up on its own. Alert:
 
 1. List them: `make db-prepared-list`. The GID is
    `ledgermesh:<wallet|catalog>:<transaction_id>`.
-2. Check the Coordinator's decision: `curl -s localhost:8000/v1/redemptions/<transaction_id>`.
-   - `COMMIT_DECIDED` / `ABORT_DECIDED`: make sure the Coordinator (the
-     leader) is running and the participant is reachable. Recovery resends
-     the decision. To force a pass now:
-     `curl -X POST localhost:8000/internal/v1/2pc/recovery/run`.
-   - `PREPARING`: recovery presumes abort and rolls the participants back.
-   - `COMMITTED` / `ABORTED` but still prepared: a participant missed the
-     final call. Recovery does not revisit terminal rows, so resolve it by
-     hand with that decision. Connect to the participant's database
-     (`docker compose -f infra/compose.yaml exec wallet-db psql -U wallet -d wallet`)
-     and run `COMMIT PREPARED '<gid>'` or `ROLLBACK PREPARED '<gid>'`, matching
-     the Coordinator's outcome.
+2. Check the Coordinator's decision with
+   `curl -s localhost:8000/v1/redemptions/<transaction_id>`, then act on it:
+
+   | Coordinator status | What to do |
+   |---|---|
+   | `COMMIT_DECIDED` or `ABORT_DECIDED` | Make sure the leader Coordinator is running and the participant is reachable. Recovery resends the decision. To force a pass now, run `curl -X POST localhost:8000/internal/v1/2pc/recovery/run`. |
+   | `PREPARING` | Nothing. Recovery presumes abort and rolls the participants back. |
+   | `COMMITTED` or `ABORTED`, but still prepared | A participant missed the final call, and recovery does not revisit finished rows. Resolve it by hand to match the Coordinator: open the participant's database (`docker compose -f infra/compose.yaml exec wallet-db psql -U wallet -d wallet`) and run `COMMIT PREPARED '<gid>'` or `ROLLBACK PREPARED '<gid>'`. |
 3. **Local only, as a last resort:** stop the APIs and roll back every
    prepared transaction:
 
