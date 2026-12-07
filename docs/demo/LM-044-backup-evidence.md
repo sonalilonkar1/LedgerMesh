@@ -1,114 +1,68 @@
 # LM-044 Backup Evidence Index
 
-This index records the successful final rehearsal runs for the LedgerMesh demonstration. Earlier invalid attempts were excluded from the final evidence archive.
+This index records the successful final rehearsal runs and the evidence used to back up the public guest demonstration.
+
+## Public demo
+
+Primary hosted deployment:
+
+```text
+https://34-83-5-88.sslip.io
+```
+
 
 ## Final evidence archive
 
-```text
-/Users/sonalilonkar/Downloads/LM044-valid-rehearsal-20261207T181533Z.tgz
-```
+[Download the final LM-044 rehearsal archive](https://drive.google.com/file/d/1_XN8TuMH0VQDnhHQ1BjwV6RJ6YDblFEu/view?usp=drive_link)
 
-The archive contains the valid rehearsal evidence under:
+The archive contains saved transaction results, valid load-test runs, invariant checks, etcd failover output, and presentation screenshots.
 
-```text
-artifacts/demo/20261207T165849Z-rehearsal/
-artifacts/demo/20261207T175146Z-normal/
-```
+## Valid retained runs
 
-## Successful scenarios
-
-| Scenario | Mode | Run ID / evidence | Result |
+| Scenario | Protocol | Run ID/evidence | Result |
 |---|---|---|---|
-| Duplicate delivery | Saga | `20261207T170747Z-saga-u5-426987` | Completed with zero invariant violations |
-| Out-of-order delivery | Saga | `20261207T171547Z-saga-u5-ae65ce` | Completed with zero invariant violations |
-| Balance race | 2PC | `20261207T172357Z-two_phase_commit-u20-9f7eeb` | Settled with zero invariant violations |
-| Balance race | Saga | `20261207T172904Z-saga-u20-8c8ba6` | Settled with zero invariant violations |
-| Minority Coordinator failover | 2PC/recovery | `etcd-minority-smoke.log` | Passed leadership, recovery, and fencing assertions |
-| Normal redemption | 2PC | `ac277b65-3b99-4cce-a37a-935dbef0d9fb` | `COMMITTED` |
-| Normal redemption | Saga | `9ba0fa98-5aab-4c53-b717-2f2b1577dfb0` | `COMPLETED` |
+| Duplicate delivery | Saga | `20261207T170747Z-saga-u5-426987` | Valid; zero invariant violations |
+| Out-of-order delivery | Saga | `20261207T171547Z-saga-u5-ae65ce` | Valid; zero invariant violations |
+| Balance race | 2PC | `20261207T172357Z-two_phase_commit-u20-9f7eeb` | Valid retry; zero invariant violations |
+| Balance race | Saga | `20261207T172904Z-saga-u20-8c8ba6` | Valid; zero invariant violations |
+| Minority coordinator failover | 2PC/recovery | `etcd-minority-smoke.log` | Passed leadership, recovery, and fencing assertions |
 
-## Normal-flow evidence
+## Excluded attempts and exact reasons
 
-Normal 2PC evidence:
+| Attempt | Failed check | Resolution |
+|---|---|---|
+| `20261207T165902Z-saga-duplicate` | Harness marked the run `RUN INVALID`; it was not used as the duplicate-delivery result | Re-run retained as `20261207T170747Z-saga-u5-426987` |
+| `20261207T172116Z-2pc-balance-race` | Invariant check reported one violation and the harness marked the run invalid | Re-run retained as `20261207T172357Z-two_phase_commit-u20-9f7eeb` |
 
-```text
-artifacts/demo/20261207T175146Z-normal/2pc-create.json
-artifacts/demo/20261207T175146Z-normal/2pc-transaction-id.txt
-artifacts/demo/20261207T175146Z-normal/2pc-final-status.json
-artifacts/demo/20261207T175146Z-normal/2pc-transitions.json
-artifacts/demo/20261207T175146Z-normal/invariant-metrics-after-2pc.txt
-artifacts/demo/20261207T175146Z-normal/invariants-after-2pc.txt
-```
+Only the retained valid runs are included in the zero-invariant-violation claim.
 
-2PC transition sequence:
+## Committed screenshot evidence
 
-```text
-REQUESTED → PREPARING → COMMIT_DECIDED → COMMITTED
-```
-
-Normal Saga evidence:
-
-```text
-artifacts/demo/20261207T175146Z-normal/saga-create.json
-artifacts/demo/20261207T175146Z-normal/saga-transaction-id.txt
-artifacts/demo/20261207T175146Z-normal/saga-final-status.json
-artifacts/demo/20261207T175146Z-normal/saga-transitions.json
-artifacts/demo/20261207T175146Z-normal/invariant-metrics-after-saga.txt
-artifacts/demo/20261207T175146Z-normal/invariants-after-saga.txt
-```
-
-Saga transition sequence:
-
-```text
-REQUESTED → DEDUCTING_POINTS → POINTS_DEDUCTED → RESERVING_INVENTORY → COMPLETED
-```
-
-Both normal flows reported:
-
-```text
-check_up=1.0 violations=0.0
-```
-
-## Fault and recovery evidence
-
-```text
-artifacts/demo/20261207T165849Z-rehearsal/etcd-minority-smoke.log
-artifacts/demo/20261207T165849Z-rehearsal/invariants-after-saga-duplicate.txt
-artifacts/demo/20261207T165849Z-rehearsal/invariants-after-reorder.txt
-artifacts/demo/20261207T165849Z-rehearsal/invariants-after-2pc-race.txt
-artifacts/demo/20261207T165849Z-rehearsal/invariants-after-saga-race.txt
-artifacts/demo/20261207T165849Z-rehearsal/invariants-after-etcd.txt
-```
-
-The etcd log demonstrates leader loss, follower takeover, in-flight transaction reconciliation, new-leader success, and rejection of the old fencing token.
-
-## Excluded attempts
-
-These invalid attempts were removed from the final evidence directory:
-
-```text
-20261207T165902Z-saga-duplicate
-20261207T172116Z-2pc-balance-race
-```
-
-They are not part of the valid archive because the harness reported `RUN INVALID` or invariant violations.
-
-## Screenshot evidence
-
-Add screenshots under:
+Screenshots are committed under:
 
 ```text
 docs/demo/evidence/
 ```
 
-Recommended filenames:
+| File | Evidence |
+|---|---|
+| `jaeger-2pc-recovery-trace.png` | Coordinator, Wallet, and Catalog distributed trace |
+| `invariant-check.png` | Grafana invariant panel with checker running and zero violations |
+| `etcd-failover.png` | Leader takeover, fencing, reconciliation, and recovery assertions |
 
-```text
-jaeger-2pc-recovery-trace.png
-invariant-check.png
-etcd-failover.png
-```
+## Rehearsal checklist
 
-## Presentation note
+- [x] Public guest landing page opens.
+- [x] Public guest Saga flow rehearsed.
+- [x] Public guest 2PC flow rehearsed.
+- [x] Duplicate delivery retained run verified.
+- [x] Out-of-order delivery retained run verified.
+- [x] 2PC race retained run verified.
+- [x] Saga race retained run verified.
+- [x] etcd failover and stale-fencing behavior verified.
+- [x] Invariant results captured after the checks completed.
+- [x] Jaeger trace evidence captured.
+- [x] Grafana invariant evidence captured.
+- [x] Local backup startup procedure documented.
 
-These are preliminary local demonstrations, not capacity benchmarks. Present the normal 2PC and Saga transitions first, then fault/recovery logs, invariant results, and Grafana/Jaeger screenshots.
+The public guest UI is the live presentation path. Local artifacts and screenshots are backup evidence for failure and observability scenarios.
