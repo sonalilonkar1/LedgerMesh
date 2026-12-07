@@ -53,6 +53,7 @@ def test_stack_has_exactly_the_expected_services():
     assert set(SERVICES) == {
         "kafka",
         "caddy",
+        "web",
         *DATABASES,
         *APIS,
         *WORKERS,
@@ -204,6 +205,9 @@ def test_only_caddy_has_egress_and_caddy_cannot_reach_data():
     assert set(SERVICES["alertmanager"]["networks"]) == {"backend", "edge"}
     for name in (*EXPORTERS, "prometheus"):
         assert SERVICES[name]["networks"] == ["backend"], name
+    # The web app (LM-051) calls the APIs over the proxy network and has no
+    # database, Kafka or egress.
+    assert SERVICES["web"]["networks"] == ["proxy"]
 
 
 def test_vm_blocks_container_traffic_to_the_metadata_server():
@@ -313,3 +317,23 @@ def test_alertmanager_template_keeps_the_password_out_of_the_config():
     assert "smtp_auth_password_file: /etc/alertmanager/smtp_password" in text
     assert "smtp_auth_password:" not in text
     assert "smtp_require_tls: true" in text
+
+
+def test_web_app_runs_from_a_published_image_in_staging_mode():
+    # LM-051: the landing page and guest demo. Every image holds every
+    # service's code, so the web app runs from the Coordinator image.
+    web = SERVICES["web"]
+    env = web["environment"]
+    assert web["image"] == SERVICES["coordinator"]["image"]
+    assert "build" not in web
+    assert "services.web.app.main:app" in web["command"]
+    assert importlib.util.find_spec("services.web.app.main") is not None
+    assert env["LEDGERMESH_ENV"] == "staging"
+    assert env["COORDINATOR_URL"] == "http://coordinator:8000"
+    assert env["WALLET_URL"] == "http://wallet:8001"
+    assert env["CATALOG_URL"] == "http://catalog:8002"
+    assert env["WEB_SESSION_SECRET"].startswith("${WEB_SESSION_SECRET:?")
+    assert env["WEB_COOKIE_SECURE"] == "true"
+    assert "DATABASE_URL" not in env and "KAFKA_BOOTSTRAP_SERVERS" not in env
+    assert set(web["depends_on"]) == {"coordinator", "wallet", "catalog"}
+    assert "web" in SERVICES["caddy"]["depends_on"]

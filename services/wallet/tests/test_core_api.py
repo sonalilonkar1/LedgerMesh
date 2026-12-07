@@ -21,11 +21,19 @@ class FakeWalletRepository:
         self.balance = BalanceRecord("user-1", 100, 0, datetime.now(UTC))
         self.deductions: dict[UUID, OperationRecord] = {}
         self.refunds: dict[UUID, OperationRecord] = {}
+        self.guests: dict[str, BalanceRecord] = {}
 
     def get_balance(self, user_id: str) -> BalanceRecord:
         if user_id != self.balance.user_id:
             raise WalletNotFound(f"Wallet {user_id!r} does not exist.")
         return self.balance
+
+    def create_guest_wallet(self, user_id: str, points: int) -> tuple[BalanceRecord, bool]:
+        existing = self.guests.get(user_id)
+        if existing is not None:
+            return existing, False
+        self.guests[user_id] = BalanceRecord(user_id, points, 0, datetime.now(UTC))
+        return self.guests[user_id], True
 
     def deduct(
         self, user_id: str, transaction_id: UUID, points: int, event_id: UUID | None
@@ -172,3 +180,40 @@ def test_refund_requires_the_original_deduction():
 
 def teardown_function():
     app.dependency_overrides.clear()
+
+
+GUEST = "guest-" + "0123456789abcdef" * 2
+
+
+def test_guest_wallet_is_created_once_with_the_demo_balance():
+    client, _repository = client_and_repository()
+
+    created = client.put(f"/v1/guest-wallets/{GUEST}")
+    repeated = client.put(f"/v1/guest-wallets/{GUEST}")
+
+    assert created.status_code == 201
+    assert created.json()["user_id"] == GUEST
+    assert created.json()["available_points"] == 1_000
+    assert created.json()["version"] == 0
+    assert repeated.status_code == 200
+    assert repeated.json() == created.json()
+
+
+@pytest.mark.parametrize(
+    "guest_id",
+    [
+        "user-alice",
+        "guest-",
+        "guest-0123456789ABCDEF0123456789ABCDEF",
+        "guest-0123456789abcdef0123456789abcde",
+        "guest-0123456789abcdef0123456789abcdef0",
+        "xguest-0123456789abcdef0123456789abcdef",
+    ],
+)
+def test_only_guest_ids_can_get_a_demo_wallet(guest_id):
+    client, repository = client_and_repository()
+
+    response = client.put(f"/v1/guest-wallets/{guest_id}")
+
+    assert response.status_code == 422
+    assert repository.guests == {}

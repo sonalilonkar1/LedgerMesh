@@ -1,12 +1,18 @@
-# Web interface (LM-011)
+# Web interface (LM-011, LM-051)
 
-A minimal page for trying LedgerMesh: pick a user, see their balance and the available rewards, redeem one with **Two-Phase Commit** or a **Saga**, and watch the redemption's status and timeline update until it finishes.
+The web app has three pages:
+
+| Page | What |
+|---|---|
+| `/` | The public landing page: what LedgerMesh does, and a **Try Demo** button |
+| `/demo` | The guest demo: a temporary guest account with 1,000 demo points. Redeem rewards with **Two-Phase Commit** or a **Saga**, and watch each redemption's status and timeline |
+| `/console` | The developer console: pick one of the seeded users and redeem as them. Not public in staging |
 
 ```bash
 make infra-up
 ```
 
-Then open **http://localhost:8080** (`WEB_PORT` changes the port).
+Then open **http://localhost:8080** (`WEB_PORT` changes the port). In hosted staging the landing page and demo are at `https://<site>/`; see [staging §15](deployment/staging.md#15-landing-page-and-guest-demo).
 
 - **2PC** redemptions are driven by the Coordinator's recovery loop, which is enabled in Compose.
 - **Saga** redemptions also need the Saga workers running: `make run-coordinator-saga`, `make run-wallet-saga` and `make run-catalog-saga`.
@@ -18,7 +24,7 @@ Then open **http://localhost:8080** (`WEB_PORT` changes the port).
 
 | Path | What |
 |---|---|
-| `/` and `/static/*` | the page: plain HTML, CSS and JavaScript, with no build step |
+| `/`, `/demo`, `/console` and `/static/*` | the pages: plain HTML, CSS and JavaScript, with no build step |
 | `GET /api/users/{user_id}/wallet` | Wallet balance |
 | `GET /api/rewards` | Catalog rewards in stock |
 | `POST /api/redemptions` | create a redemption (`coordination_mode`: `two_phase_commit` or `saga`); the page sends a new `Idempotency-Key` per click |
@@ -29,6 +35,38 @@ The browser only talks to this app, which calls the services for it, so service 
 The page **never stops following an unfinished redemption**. It checks every second, and after three minutes it keeps going every five seconds, with a "still processing" note and a **Check now** button, because a Saga waiting on retries or a 2PC redemption waiting for recovery can take that long. A failed check is retried rather than ending the tracking. There is only ever **one polling loop**: at most one status request runs at a time, **Check now** is disabled while one is running, and pressing it between checks replaces the scheduled check instead of adding another. Starting a new redemption replaces the old loop, and a late answer for the old one is ignored. The rules and the loop (`nextPoll`, `createPoller`) are in `static/polling.js`, tested by `services/web/tests/polling.test.mjs`, which runs with Node.
 
 The page doesn't hard-code the list of states. Final states are shown as succeeded (`COMMITTED`, `COMPLETED`) or failed (`ABORTED`, `FAILED`, `COMPENSATED`), and anything else as in progress, so a new Coordinator state needs no UI change. Everything from the API is inserted as text, never as HTML.
+
+## Guest demo
+
+**Try Demo** starts a guest session. There is no sign-up and no server-side session store:
+
+| Path | What |
+|---|---|
+| `POST /api/guest-sessions` | new guest id (`guest-` and 32 hex digits) and a wallet with 1,000 points; sets the session cookie |
+| `GET /api/guest-sessions/current` | this guest's balance, redemptions, redemptions left and time left |
+| `DELETE /api/guest-sessions/current` | end the session (clears the cookie) |
+| `POST /api/demo/redemptions` | redeem as this guest (`reward_id`, `quantity` 1 to 5, `coordination_mode`) |
+| `GET /api/demo/redemptions/{transaction_id}` | status and timeline, only for this guest's own redemptions |
+
+- The session lives in the `ledgermesh_guest` cookie: HTTP-only, `SameSite=Lax`, signed with HMAC-SHA256 using `WEB_SESSION_SECRET`. It holds only the guest id and the expiry, so a visitor cannot change them or claim another guest's id. Anything else gets **401**.
+- The web app itself keeps each guest's list of redemptions, in memory, not the cookie. Replaying an old cookie therefore cannot reset the 20-redemption limit. Each redemption reserves its slot before it is sent, so redemptions made at the same time (two tabs, two buttons) are all kept and still share the limit. A retried request with the same `Idempotency-Key` counts once, and a request the Coordinator rejects does not use a slot up. If the web app restarts, open sessions stay valid, but their list of redemptions starts empty.
+- The session lasts an hour. Guest records are then unreachable, but not deleted: the invariant checks (LM-031) need every redemption's wallet records.
+- Rate limits, in memory per process: 10 new sessions a minute per client IP, 10 redemptions a minute per session and 20 per session in all. Over a limit the API answers **429** with `Retry-After`.
+- The console's endpoints refuse guest ids, so a guest's data is reachable only through their own cookie.
+- Wallet creates the guest wallet with `PUT /v1/guest-wallets/{guest_id}`. It is idempotent and never public.
+- `GET /api/rewards` hides the hosted smoke suite's test rewards (`smoke-*`). In staging the demo's own rewards (`demo-*`) are created on every deploy; see [staging §15](deployment/staging.md#15-landing-page-and-guest-demo).
+- The gateway has always exposed the raw API too (`POST /v1/redemptions` and `GET /wallet/v1/wallets/{user_id}`, LM-048). The demo's limits and guest isolation apply only to the web app's API, so someone calling the raw API directly is not held to them.
+
+| Setting | Default | |
+|---|---|---|
+| `WEB_SESSION_SECRET` | random per process in `local` and `test` | at least 32 characters; **required** in any other environment |
+| `WEB_COOKIE_SECURE` | `false` | `true` behind HTTPS (staging) |
+| `WEB_GUEST_SESSION_SECONDS` | `3600` | session length |
+| `WEB_GUEST_MAX_REDEMPTIONS` | `20` | redemptions per session |
+| `WEB_GUEST_SESSIONS_PER_IP_PER_MINUTE` | `10` | |
+| `WEB_GUEST_REDEMPTIONS_PER_MINUTE` | `10` | per session |
+
+Locally, Saga redemptions in the demo need the Saga workers running, the same as the console (see above).
 
 ## Errors
 
@@ -52,3 +90,5 @@ Stack traces and internal details are written to this app's log, never to the re
 - status plus timeline;
 - input validation;
 - forwarded problems, hidden 5xx bodies, unreachable services, and unexpected errors with no trace or secrets in the response.
+
+`services/web/tests/test_guest.py` covers the guest demo: signed and tampered cookies, expiry, one guest unable to read another's wallet or redemptions, the rate limits and the redemption cap (including a replayed cookie, concurrent redemptions and retries), the required secret outside local and test, and the happy path from **Try Demo** to a finished redemption.

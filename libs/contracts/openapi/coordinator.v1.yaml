@@ -91,6 +91,27 @@ paths:
                 $ref: "#/components/schemas/RedemptionResponse"
         "404":
           $ref: "#/components/responses/Problem"
+  /v1/redemptions/{transaction_id}/transitions:
+    get:
+      operationId: getRedemptionTimeline
+      summary: Return the redemption's transition history in ledger order (read-only)
+      description: >-
+        Used by the web app for its status timeline (LM-051). Same data as the
+        internal history route, without its environment restriction; the public
+        gateway does not route it.
+      parameters:
+        - $ref: "#/components/parameters/TransactionId"
+      responses:
+        "200":
+          description: Ordered transition history
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: "#/components/schemas/TransitionView"
+        "404":
+          $ref: "#/components/responses/Problem"
   /internal/v1/redemptions/{transaction_id}/transitions:
     post:
       operationId: transitionRedemption

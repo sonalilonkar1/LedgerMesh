@@ -24,11 +24,13 @@ from typing import Annotated, Any, Literal
 from uuid import UUID, uuid4
 
 import httpx
-from fastapi import Depends, FastAPI, Header, Path, Request
+from fastapi import Depends, FastAPI, Header, Path, Request, Response
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, ConfigDict, Field
+
+from services.web.app.guest import COOKIE_NAME, GuestDemo, GuestSession, get_guest_demo
 
 SERVICE_NAME = "web"
 STATIC = FilePath(__file__).parent / "static"
@@ -46,20 +48,27 @@ app.mount("/static", StaticFiles(directory=STATIC), name="static")
 class UserFacingError(Exception):
     """An error whose message is safe to show to the user."""
 
-    def __init__(self, status: int, title: str, detail: str) -> None:
+    def __init__(
+        self, status: int, title: str, detail: str, headers: dict[str, str] | None = None
+    ) -> None:
         super().__init__(detail)
         self.status = status
         self.title = title
         self.detail = detail
+        self.headers = headers
 
 
-def _error(status: int, title: str, detail: str) -> JSONResponse:
-    return JSONResponse(status_code=status, content={"title": title, "detail": detail})
+def _error(
+    status: int, title: str, detail: str, headers: dict[str, str] | None = None
+) -> JSONResponse:
+    return JSONResponse(
+        status_code=status, content={"title": title, "detail": detail}, headers=headers
+    )
 
 
 @app.exception_handler(UserFacingError)
 async def user_facing_error(_request: Request, error: UserFacingError) -> JSONResponse:
-    return _error(error.status, error.title, error.detail)
+    return _error(error.status, error.title, error.detail, error.headers)
 
 
 @app.exception_handler(RequestValidationError)
@@ -149,11 +158,32 @@ async def health() -> dict[str, str]:
 
 
 @app.get("/", include_in_schema=False)
-def index() -> FileResponse:
-    return FileResponse(STATIC / "index.html")
+def landing() -> FileResponse:
+    """The public landing page (LM-051): no sign-in, no session needed."""
+    return FileResponse(STATIC / "landing.html")
+
+
+@app.get("/demo", include_in_schema=False)
+def demo_page() -> FileResponse:
+    """The guest demo (LM-051); the page starts its own guest session."""
+    return FileResponse(STATIC / "demo.html")
+
+
+@app.get("/console", include_in_schema=False)
+def console_page() -> FileResponse:
+    """The LM-011 console, which redeems as one of the seeded users."""
+    return FileResponse(STATIC / "console.html")
 
 
 # --- API for the page ---------------------------------------------------------------------
+
+
+def _refuse_guest_id(user_id: str) -> None:
+    """Guest wallets are reachable only through their own session (LM-051)."""
+    if user_id.startswith("guest-"):
+        raise UserFacingError(
+            404, "Wallet not found", "Guest wallets are only available in their own demo."
+        )
 
 
 class RedeemRequest(BaseModel):
@@ -171,12 +201,25 @@ UserId = Annotated[str, Path(pattern=r"^[A-Za-z0-9_-]{1,128}$")]
 @app.get("/api/users/{user_id}/wallet")
 def wallet(user_id: UserId, services: Services) -> Any:
     # The pattern keeps the id a single, plain path segment (no "..", no "/").
+    _refuse_guest_id(user_id)
     return services.wallet.call("GET", f"/v1/wallets/{user_id}")
+
+
+# Hosted smoke test rewards (tests/hosted, infra/staging/fixtures.py) are real
+# Catalog rows, but they are not for visitors.
+TEST_REWARD_PREFIX = "smoke-"
 
 
 @app.get("/api/rewards")
 def rewards(services: Services) -> Any:
-    return services.catalog.call("GET", "/v1/rewards")
+    listed = services.catalog.call("GET", "/v1/rewards")
+    if not isinstance(listed, list):
+        return listed
+    return [
+        reward
+        for reward in listed
+        if not str(reward.get("reward_id", "")).startswith(TEST_REWARD_PREFIX)
+    ]
 
 
 @app.post("/api/redemptions", status_code=202)
@@ -185,6 +228,7 @@ def redeem(
     services: Services,
     idempotency_key: Annotated[str | None, Header(alias="Idempotency-Key", max_length=128)] = None,
 ) -> Any:
+    _refuse_guest_id(request.user_id)
     # The page sends one key per click, so a retried submit is not a second redemption.
     return services.coordinator.call(
         "POST",
@@ -198,7 +242,138 @@ def redeem(
 def redemption(transaction_id: UUID, services: Services) -> dict[str, Any]:
     """The redemption's current status and its full transition timeline."""
     current = services.coordinator.call("GET", f"/v1/redemptions/{transaction_id}")
-    timeline = services.coordinator.call(
-        "GET", f"/internal/v1/redemptions/{transaction_id}/transitions"
-    )
+    timeline = services.coordinator.call("GET", f"/v1/redemptions/{transaction_id}/transitions")
     return {"redemption": current, "timeline": timeline}
+
+
+# --- Guest demo (LM-051) ------------------------------------------------------------------
+
+Demo = Annotated[GuestDemo, Depends(get_guest_demo)]
+
+
+def _client_ip(request: Request) -> str:
+    # Uvicorn sets this from X-Forwarded-For only for FORWARDED_ALLOW_IPS (Caddy).
+    return request.client.host if request.client else "unknown"
+
+
+def _set_session_cookie(response: Response, demo: GuestDemo, session: GuestSession) -> None:
+    response.set_cookie(
+        COOKIE_NAME,
+        demo.codec.encode(session),
+        max_age=demo.max_age(session),
+        httponly=True,
+        samesite="lax",
+        secure=demo.settings.secure_cookie,
+        path="/",
+    )
+
+
+def _too_many(retry_after: int, detail: str) -> UserFacingError:
+    return UserFacingError(
+        429, "Too many requests", detail, headers={"Retry-After": str(retry_after)}
+    )
+
+
+def require_guest(request: Request, demo: Demo) -> GuestSession:
+    session = demo.codec.decode(request.cookies.get(COOKIE_NAME))
+    if session is None:
+        raise UserFacingError(
+            401, "No demo session", "Start the demo again: your session has ended."
+        )
+    return session
+
+
+Guest = Annotated[GuestSession, Depends(require_guest)]
+
+
+def _session_view(demo: GuestDemo, session: GuestSession, wallet: Any) -> dict[str, Any]:
+    return {
+        "guest_id": session.guest_id,
+        "expires_in_seconds": demo.max_age(session),
+        "redemptions_left": demo.ledger.left(session),
+        "transactions": list(demo.ledger.transactions(session)),
+        "wallet": wallet,
+    }
+
+
+@app.post("/api/guest-sessions", status_code=201)
+def start_guest_session(
+    request: Request, response: Response, demo: Demo, services: Services
+) -> dict[str, Any]:
+    """Start a guest demo: a new guest id, its demo wallet and a session cookie."""
+    retry_after = demo.session_limiter.hit(_client_ip(request))
+    if retry_after:
+        raise _too_many(retry_after, "Too many demo sessions were started. Please wait a moment.")
+    session = demo.start()
+    wallet = services.wallet.call("PUT", f"/v1/guest-wallets/{session.guest_id}")
+    _set_session_cookie(response, demo, session)
+    return _session_view(demo, session, wallet)
+
+
+@app.get("/api/guest-sessions/current")
+def current_guest_session(session: Guest, demo: Demo, services: Services) -> dict[str, Any]:
+    wallet = services.wallet.call("GET", f"/v1/wallets/{session.guest_id}")
+    return _session_view(demo, session, wallet)
+
+
+@app.delete("/api/guest-sessions/current", status_code=204)
+def end_guest_session(response: Response) -> Response:
+    response.delete_cookie(COOKIE_NAME, path="/")
+    response.status_code = 204
+    return response
+
+
+class DemoRedeemRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    reward_id: str = Field(min_length=1, max_length=128)
+    quantity: int = Field(ge=1, le=5)
+    coordination_mode: Literal["two_phase_commit", "saga"]
+
+
+@app.post("/api/demo/redemptions", status_code=202)
+def demo_redeem(
+    body: DemoRedeemRequest,
+    session: Guest,
+    demo: Demo,
+    services: Services,
+    idempotency_key: Annotated[str | None, Header(alias="Idempotency-Key", max_length=128)] = None,
+) -> Any:
+    """Redeem as the session's guest. The user id always comes from the session."""
+    limit_reached = UserFacingError(
+        429,
+        "Demo limit reached",
+        "This demo session has used all its redemptions. Start a new demo to continue.",
+    )
+    if demo.ledger.left(session) == 0:
+        raise limit_reached
+    retry_after = demo.redemption_limiter.hit(session.guest_id)
+    if retry_after:
+        raise _too_many(retry_after, "Too many redemptions. Please wait a moment.")
+    # Reserved before the call, so concurrent requests cannot exceed the limit.
+    if not demo.ledger.reserve(session):
+        raise limit_reached
+    transaction_id = None
+    try:
+        created = services.coordinator.call(
+            "POST",
+            "/v1/redemptions",
+            json={"user_id": session.guest_id, **body.model_dump()},
+            headers={"Idempotency-Key": idempotency_key or str(uuid4())},
+        )
+        transaction_id = str(created["transaction_id"])
+    finally:
+        demo.ledger.finish(session, transaction_id)
+    return created
+
+
+@app.get("/api/demo/redemptions/{transaction_id}")
+def demo_redemption(
+    transaction_id: UUID, session: Guest, demo: Demo, services: Services
+) -> dict[str, Any]:
+    """One of this guest's own redemptions; any other id is "not found"."""
+    if not demo.ledger.owns(session, str(transaction_id)):
+        raise UserFacingError(
+            404, "Redemption not found", "This demo session has no such redemption."
+        )
+    return redemption(transaction_id, services)

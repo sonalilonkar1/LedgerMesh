@@ -17,6 +17,25 @@ A redemption spans independently owned Wallet, Rewards Catalog, Coordinator, and
 - [Security and Operational Safeguards](docs/security.md) — `LEDGERMESH_ENV`, internal-route protection, safe errors, and the dependency, secret, and container scan results
 - [Contributing Guide](CONTRIBUTING.md) — branch naming, commits, reviews, and pull-request expectations
 
+## Try the Demo
+
+LedgerMesh has a public demo. No account, email or password is needed.
+
+1. Open the staging site: **https://34-83-5-88.sslip.io**.
+2. Click **Try Demo** (or go straight to https://34-83-5-88.sslip.io/demo). You get a temporary guest account with 1,000 demo points.
+3. Choose how the redemption is coordinated: **Two-Phase Commit (2PC)** or **Saga**.
+4. Redeem a reward and watch its status and timeline update until it finishes. Your redemptions are listed on the page.
+
+The guest session lasts one hour and belongs to your browser only: other visitors cannot see your wallet or your redemptions. **End demo** finishes it early. To keep the demo fair, each session can make up to 20 redemptions.
+
+**Run the demo locally:**
+
+```bash
+make infra-up
+```
+
+Then open http://localhost:8080 and click **Try Demo**. 2PC redemptions work straight away. Saga redemptions also need the Saga workers, each in its own terminal: `make run-coordinator-saga`, `make run-wallet-saga` and `make run-catalog-saga`. See [the web interface guide](docs/web.md) for how guest sessions work and their settings.
+
 ## Architecture Overview
 
 LedgerMesh uses strict service ownership:

@@ -199,6 +199,53 @@ def test_transition_history_is_read_only_and_visible(monkeypatch):
     ]
 
 
+def test_the_read_only_timeline_is_available_in_deployments(monkeypatch):
+    # LM-051: the web app reads the timeline where /internal routes are closed.
+    monkeypatch.setenv("LEDGERMESH_ENV", "staging")
+    monkeypatch.delenv("LEDGERMESH_OPERATOR_TOKEN", raising=False)
+    client, repository = client_and_repository()
+    created = client.post(
+        "/v1/redemptions",
+        headers={"Idempotency-Key": "request-1"},
+        json=request_payload(),
+    ).json()
+    transaction_id = UUID(created["transaction_id"])
+    repository.transition(transaction_id, "DEDUCTING_POINTS", "Saga started")
+
+    timeline = client.get(f"/v1/redemptions/{transaction_id}/transitions")
+    internal = client.get(f"/internal/v1/redemptions/{transaction_id}/transitions")
+
+    assert timeline.status_code == 200
+    assert [item["to_status"] for item in timeline.json()] == ["REQUESTED", "DEDUCTING_POINTS"]
+    assert internal.status_code == 404
+
+
+def test_the_timeline_of_an_unknown_redemption_is_404():
+    client, _repository = client_and_repository()
+
+    response = client.get(f"/v1/redemptions/{uuid4()}/transitions")
+
+    assert response.status_code == 404
+
+
+def test_the_timeline_route_cannot_change_state():
+    client, _repository = client_and_repository()
+    created = client.post(
+        "/v1/redemptions",
+        headers={"Idempotency-Key": "request-1"},
+        json=request_payload(),
+    ).json()
+    transaction_id = created["transaction_id"]
+
+    response = client.post(
+        f"/v1/redemptions/{transaction_id}/transitions",
+        json={"to_status": "DEDUCTING_POINTS", "reason": "untrusted client"},
+    )
+
+    assert response.status_code == 405
+    assert client.get(f"/v1/redemptions/{transaction_id}").json()["status"] == "REQUESTED"
+
+
 def test_transition_write_endpoint_is_not_exposed():
     client, _repository = client_and_repository()
     created = client.post(

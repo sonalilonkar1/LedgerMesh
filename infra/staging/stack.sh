@@ -20,6 +20,9 @@
 #                       (LM-050): fixtures.py runs inside the running wallet
 #                       and catalog containers with each one's own database
 #                       credentials, and only inserts smoke-<run_id>-* rows.
+#   demo-rewards        Create the guest demo's demo-* rewards in the running
+#                       catalog container, and restock them when low (LM-051).
+#                       `up` runs it too.
 #   restart             Restart every container (data is kept).
 #   down                Stop and remove the containers. Data on --data-dir is
 #                       kept; this script never deletes data.
@@ -91,7 +94,7 @@ WORKERS=(coordinator-saga wallet-saga catalog-saga audit-consumer)
 MONITORING_TIER=(prometheus alertmanager)
 EXPORTERS=(ops-exporter invariant-exporter)
 DATA_TIER=(kafka coordinator-db wallet-db catalog-db audit-ledger-db)
-GATEWAY_TIER=(coordinator wallet catalog audit-ledger caddy)
+GATEWAY_TIER=(coordinator wallet catalog audit-ledger web caddy)
 PASSWORD_KEYS=(COORDINATOR_DB_PASSWORD WALLET_DB_PASSWORD CATALOG_DB_PASSWORD AUDIT_LEDGER_DB_PASSWORD)
 
 die() {
@@ -112,7 +115,7 @@ phase() {
 }
 
 usage() {
-  sed -n '2,54p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'
+  sed -n '2,57p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'
 }
 
 field() {
@@ -300,6 +303,14 @@ create_fixtures() {
     compose exec -T "$service" python - "$service" --run-id "$run_id" <"$SCRIPT_DIR/fixtures.py" \
       || die "$service fixtures for run $run_id failed"
   done
+}
+
+create_demo_rewards() {
+  # Like fixtures.py: Catalog's own image, schema and credentials (LM-051).
+  [[ -f "$SCRIPT_DIR/demo_rewards.py" ]] || die "$SCRIPT_DIR/demo_rewards.py is missing"
+  log "creating and restocking the guest demo rewards"
+  compose exec -T catalog python - <"$SCRIPT_DIR/demo_rewards.py" \
+    || die "the guest demo rewards could not be created"
 }
 
 # ---- checks ------------------------------------------------------------------------
@@ -530,6 +541,12 @@ verify_health() {
       delay=$((delay * 2 > 10 ? 10 : delay * 2))
     done
   done
+  # The public landing page (LM-051) is served by the web app through Caddy.
+  if ! body="$(curl "${curl_args[@]}" "https://$site:$HTTPS_PORT/" 2>&1)"; then
+    die "https://$site:$HTTPS_PORT/ did not answer: $body"
+  fi
+  grep -q 'id="try-demo"' <<<"$body" || die "https://$site/ is not the LedgerMesh landing page"
+  echo "ok  https://$site/ -> landing page"
 }
 
 worker_state() {
@@ -648,13 +665,14 @@ collect_logs() {
       die "redaction failed for $key; the bundle was not written"
     fi
   done
-  value="$(env_value ALERT_SMTP_PASSWORD)"
-  if [[ -n "$value" ]]; then
+  for key in ALERT_SMTP_PASSWORD WEB_SESSION_SECRET; do
+    value="$(env_value "$key")"
+    [[ -n "$value" ]] || continue
     LM_REDACT="$value" find "$work" -type f -exec perl -pi -e 's/\Q$ENV{LM_REDACT}\E/[REDACTED]/g' {} +
     if grep -rqF -- "$value" "$work"; then
-      die "redaction failed for ALERT_SMTP_PASSWORD; the bundle was not written"
+      die "redaction failed for $key; the bundle was not written"
     fi
-  fi
+  done
   # COPYFILE_DISABLE stops macOS tar adding AppleDouble files; ignored on Linux.
   COPYFILE_DISABLE=1 tar -czf "$out" -C "$work" .
   echo "stack: wrote $out (passwords redacted and checked)"
@@ -685,6 +703,8 @@ case "$COMMAND" in
     verify_topics
     phase services
     compose up -d --wait --wait-timeout "$WAIT_TIMEOUT" --remove-orphans "${DATA_TIER[@]}" "${GATEWAY_TIER[@]}"
+    phase demo-rewards
+    create_demo_rewards
     # `compose up --wait` rejects containers whose health check is disabled,
     # so the workers start without it; `verify workers` checks them below.
     phase workers
@@ -718,6 +738,7 @@ case "$COMMAND" in
     ;;
   collect-logs) resolve_images optional; collect_logs "${CMD_ARGS[0]:-}" ;;
   fixtures) resolve_images optional; create_fixtures "${CMD_ARGS[0]:-}" ;;
+  demo-rewards) resolve_images optional; create_demo_rewards ;;
   restart) resolve_images optional; compose restart ;;
   down) resolve_images optional; compose down --remove-orphans ;;
   *) usage >&2; die "unknown command: $COMMAND" ;;

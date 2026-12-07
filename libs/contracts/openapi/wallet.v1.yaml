@@ -20,6 +20,30 @@ paths:
                 $ref: "#/components/schemas/WalletBalance"
         "404":
           $ref: "#/components/responses/Problem"
+  /v1/guest-wallets/{guest_id}:
+    put:
+      operationId: createGuestWallet
+      description: >-
+        Create a guest demo wallet with the fixed starting balance (LM-051).
+        Idempotent: repeating the call returns the existing wallet unchanged.
+        Called by the web app only; not exposed on the public gateway.
+      parameters:
+        - $ref: "#/components/parameters/GuestId"
+      responses:
+        "201":
+          description: The guest wallet was created
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/WalletBalance"
+        "200":
+          description: The guest wallet already existed and is unchanged
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/WalletBalance"
+        "422":
+          description: The id is not a guest id
   /v1/wallets/{user_id}/deductions:
     post:
       operationId: deductWalletPoints
@@ -172,6 +196,13 @@ paths:
           $ref: "#/components/responses/Problem"
 components:
   parameters:
+    GuestId:
+      name: guest_id
+      in: path
+      required: true
+      schema:
+        type: string
+        pattern: "^guest-[0-9a-f]{32}$"
     UserId:
       name: user_id
       in: path

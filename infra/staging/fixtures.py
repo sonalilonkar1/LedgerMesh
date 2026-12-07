@@ -73,6 +73,9 @@ REWARDS = (
     FixtureReward("conflict", point_cost=100, total_inventory=1),
     FixtureReward("insufficient", point_cost=100, total_inventory=5),
     FixtureReward("sold-out", point_cost=100, total_inventory=0),
+    # Guest demo (LM-051): a guest redeems one with a Saga and one with 2PC.
+    # The guest wallet is created by the web app itself, so it needs no fixture.
+    FixtureReward("guest-demo", point_cost=100, total_inventory=10),
 )
 
 

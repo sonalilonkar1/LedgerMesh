@@ -234,6 +234,23 @@ def get_redemption(
 
 
 @app.get(
+    "/v1/redemptions/{transaction_id}/transitions",
+    response_model=list[TransitionView],
+    responses={404: {"model": Problem}},
+    tags=["redemptions"],
+)
+def get_redemption_timeline(
+    transaction_id: UUID, service: CoordinatorServiceDependency
+) -> list[TransitionView]:
+    """Read-only transition history for the web app's status timeline (LM-051).
+
+    The web app calls it over the private network; the public gateway does not
+    route it. Writes stay on the restricted ``/internal`` route.
+    """
+    return service.list_transitions(transaction_id)
+
+
+@app.get(
     "/internal/v1/redemptions/{transaction_id}/transitions",
     response_model=list[TransitionView],
     responses={404: {"model": Problem}},

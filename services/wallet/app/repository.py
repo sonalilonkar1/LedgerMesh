@@ -65,6 +65,8 @@ class OperationRecord(BalanceRecord):
 class WalletRepository(Protocol):
     def get_balance(self, user_id: str) -> BalanceRecord: ...
 
+    def create_guest_wallet(self, user_id: str, points: int) -> tuple[BalanceRecord, bool]: ...
+
     def deduct(
         self,
         user_id: str,
@@ -151,6 +153,21 @@ class PostgresWalletRepository:
         if row is None:
             raise WalletNotFound(f"Wallet {user_id!r} does not exist.")
         return BalanceRecord(**row._mapping)
+
+    def create_guest_wallet(self, user_id: str, points: int) -> tuple[BalanceRecord, bool]:
+        """Create a demo wallet once (LM-051); a repeat returns the existing one.
+
+        Returns the wallet and whether this call created it. An existing wallet
+        keeps its balance and version: its operations already account for them.
+        """
+        with self.engine.begin() as connection:
+            created = connection.execute(
+                postgresql_insert(wallets)
+                .values(user_id=user_id, available_points=points)
+                .on_conflict_do_nothing(index_elements=[wallets.c.user_id])
+                .returning(wallets.c.user_id)
+            ).scalar_one_or_none()
+        return self.get_balance(user_id), created is not None
 
     def deduct(
         self,

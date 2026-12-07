@@ -19,6 +19,11 @@ environment by itself: every hosted test is skipped unless
 | `test_redemptions.py::test_insufficient_points_fails_without_effects` | insufficient points ends `FAILED`, nothing reserved |
 | `test_redemptions.py::test_exhausted_inventory_is_compensated` | exhausted inventory ends `COMPENSATED`, points refunded exactly once |
 | `test_redemptions.py::test_two_phase_commit_redemption` | **skipped with the reason**: 2PC cannot be started through the public API (below) |
+| `test_guest_demo.py::test_the_landing_page_is_public`, `test_the_demo_page_and_its_files_are_served` | LM-051: `GET /` is the landing page, with no sign-in and no cookie; `/demo` and its four static files load |
+| `test_guest_demo.py::test_a_guest_redeems_with_a_saga_and_with_2pc` | LM-051: **Try Demo** starts a guest session (HTTP-only, `Secure` cookie) with a 1,000-point wallet; the guest redeems with a Saga (`COMPLETED`) and with 2PC (`COMMITTED`); each answer has the transaction id, mode, status and the full timeline; 200 points are deducted |
+| `test_guest_demo.py::test_a_guest_cannot_see_another_guests_redemption` | LM-051: another guest gets 404 for it; a forged cookie or none gets 401 |
+| `test_guest_demo.py::test_ending_the_demo_ends_the_session` | LM-051: **End demo** clears the session |
+| `test_gateway.py::test_everything_else_is_an_empty_gateway_404` (LM-051 rows) | the web app's console and its API, guest-wallet creation and the Coordinator's timeline route are not public |
 | `test_redemptions.py::test_running_revision` | **skipped with the reason**: `/health` reports no revision; the workflows check it on the VM |
 
 **Why 2PC is skipped.** `POST /v1/redemptions` only records `REQUESTED`
@@ -27,8 +32,12 @@ environment by itself: every hosted test is skipped unless
 redemption runs only through `POST /internal/v1/redemptions/{id}/execute-2pc`,
 which the coordinator answers with 404 unless `LEDGERMESH_ENV` is `local` or
 `test` (`services/coordinator/app/main.py`) and which the gateway blocks. A
-public `two_phase_commit` request would stay `REQUESTED` for ever, so the
-suite never sends one. 2PC is covered by `make test-2pc-integration`.
+public `two_phase_commit` request is only picked up by the Coordinator's 2PC
+recovery loop (`COORDINATOR_RECOVERY_ENABLED`, every 5 seconds), so this test
+does not send one. 2PC through the public URL is checked by the guest demo
+instead (`test_guest_demo.py`, LM-051): it waits for the recovery loop to
+run the redemption to `COMMITTED`. 2PC failure cases are covered by
+`make test-2pc-integration`.
 
 **Not covered: Audit Ledger temporarily unavailable.** Issue #58 lists this
 failure case, but testing it means stopping the audit consumer on shared

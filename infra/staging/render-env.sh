@@ -18,6 +18,11 @@
 # <prefix>-alert-smtp-password. When any is absent none of them is written and
 # stack.sh renders a configuration that sends nothing (and says so).
 #
+# WEB_SESSION_SECRET signs the guest demo's session cookies (LM-051). It is not
+# a cloud secret: it is generated on the machine the first time and kept from
+# the existing output file on every later render, so guest sessions survive a
+# redeploy. A file source may set it; if it does not, the same rule applies.
+#
 # The output (default /etc/ledgermesh/staging.env) is written atomically with
 # mode 0600, owned by root when run as root. Values are validated and never
 # printed. Docker Compose reads this file with --env-file; it is never
@@ -62,7 +67,7 @@ die() {
 }
 
 usage() {
-  sed -n '2,20p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'
+  sed -n '2,25p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'
 }
 
 while [[ $# -gt 0 ]]; do
@@ -97,7 +102,7 @@ read_file_source() {
     key="${line%%=*}"
     value="${line#*=}"
     case "$key" in
-      LEDGERMESH_SITE_ADDRESS | LEDGERMESH_TLS | COORDINATOR_DB_PASSWORD | WALLET_DB_PASSWORD | CATALOG_DB_PASSWORD | AUDIT_LEDGER_DB_PASSWORD \
+      LEDGERMESH_SITE_ADDRESS | LEDGERMESH_TLS | COORDINATOR_DB_PASSWORD | WALLET_DB_PASSWORD | CATALOG_DB_PASSWORD | AUDIT_LEDGER_DB_PASSWORD | WEB_SESSION_SECRET \
         | ALERT_SMTP_SMARTHOST | ALERT_SMTP_USERNAME | ALERT_SMTP_PASSWORD | ALERT_EMAIL_FROM | ALERT_EMAIL_CRITICAL | ALERT_EMAIL_WARNING)
         set_value "$key" "$value" ;;
       *) die "unexpected key in $path: $key" ;;
@@ -158,6 +163,19 @@ for key in "${PASSWORD_KEYS[@]}"; do
     fi
   done
 done
+# The guest demo's cookie-signing secret: given, else kept from the last
+# render, else generated here (64 hex characters).
+valid_session_secret() { [[ "$1" =~ ^[A-Za-z0-9._~-]{32,128}$ ]]; }
+previous_value() { sed -n "s/^$1=//p" "$OUT" | head -n 1; }
+if [[ -z "$(get_value WEB_SESSION_SECRET)" && -f "$OUT" ]]; then
+  set_value WEB_SESSION_SECRET "$(previous_value WEB_SESSION_SECRET)"
+fi
+if [[ -z "$(get_value WEB_SESSION_SECRET)" ]]; then
+  set_value WEB_SESSION_SECRET "$(od -An -tx1 -N32 /dev/urandom | tr -d ' \n')"
+fi
+valid_session_secret "$(get_value WEB_SESSION_SECRET)" \
+  || die "WEB_SESSION_SECRET must be 32-128 characters of [A-Za-z0-9._~-]"
+
 valid_site "$(get_value LEDGERMESH_SITE_ADDRESS)" || die "LEDGERMESH_SITE_ADDRESS is missing or not a hostname"
 valid_tls "$(get_value LEDGERMESH_TLS)" || die "LEDGERMESH_TLS must be 'internal' or an email address"
 
@@ -193,7 +211,7 @@ tmp="$(mktemp "$out_dir/.staging.env.XXXXXX")"
 trap 'rm -f "$tmp"' EXIT
 {
   echo "# Rendered by infra/staging/render-env.sh. Contains secrets: do not copy or commit."
-  for key in LEDGERMESH_SITE_ADDRESS LEDGERMESH_TLS "${PASSWORD_KEYS[@]}"; do
+  for key in LEDGERMESH_SITE_ADDRESS LEDGERMESH_TLS "${PASSWORD_KEYS[@]}" WEB_SESSION_SECRET; do
     printf '%s=%s\n' "$key" "$(get_value "$key")"
   done
   if [[ "$alert_set" -ne 0 ]]; then

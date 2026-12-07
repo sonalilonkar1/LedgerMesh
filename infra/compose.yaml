@@ -479,6 +479,8 @@ services:
       - "${WEB_PORT:-8080}:8080"
     environment:
       SERVICE_NAME: web
+      # Local: guest demo sessions use a per-process secret (LM-051).
+      LEDGERMESH_ENV: local
       COORDINATOR_URL: http://coordinator:8000
       WALLET_URL: http://wallet:8001
       CATALOG_URL: http://catalog:8002
