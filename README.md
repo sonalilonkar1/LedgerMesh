@@ -4,10 +4,20 @@ LedgerMesh is a distributed rewards-redemption system for comparing **Two-Phase 
 
 A redemption spans independently owned Wallet, Rewards Catalog, Coordinator, and Audit Ledger services. The project focuses on transaction correctness during partial failures, duplicate or out-of-order messages, concurrent requests, retries, and service recovery.
 
-> LedgerMesh is under active development. Features are implemented incrementally through the project's LM issues.
+All planned features, the 2PC versus Saga experiments and their analysis are
+complete. The [documentation index](docs/README.md) lists every guide.
+The [known limitations](docs/limitations.md) page lists what LedgerMesh does
+not do, and the status of every stretch goal.
 
 ## Project Documentation
 
+Start with the [documentation index](docs/README.md). The most-used pages:
+
+- [Architecture overview and sequence diagrams](docs/architecture/overview.md): the components, the 2PC and Saga flows, recovery, and leadership, as built
+- [API and event reference](docs/api-and-events.md): every route, port, Kafka topic and event type
+- [Experiments](docs/experiments/README.md): how to reproduce the 2PC versus Saga results, with commands and expected output
+- [Operations runbook](docs/runbooks/README.md): troubleshooting and recovery
+- [Known limitations and stretch status](docs/limitations.md)
 - [Project Proposal](Project_Proposal.md) — project motivation, business value, proposed architecture, technologies, experiments, and expected deliverables
 - [ADR-001: Architecture Decisions and Correctness Invariants](docs/architecture/ADR-001-ledgermesh-architecture-and-correctness.md) — canonical service boundaries, state models, recovery rules, message semantics, and correctness invariants
 - [Local Development Guide](docs/development.md) — setup, service commands, and testing instructions
@@ -16,6 +26,58 @@ A redemption spans independently owned Wallet, Rewards Catalog, Coordinator, and
 - [Hosted Smoke Suite](tests/hosted/README.md) — end-to-end checks of a deployed environment through its public URL (`make hosted-smoke`), run after every staging deploy
 - [Security and Operational Safeguards](docs/security.md) — `LEDGERMESH_ENV`, internal-route protection, safe errors, and the dependency, secret, and container scan results
 - [Contributing Guide](CONTRIBUTING.md) — branch naming, commits, reviews, and pull-request expectations
+
+## Quickstart
+
+On a fresh clone, this takes about ten minutes. The first image build is the
+slowest part. You need Git, Python 3.12, [uv](https://docs.astral.sh/uv/)
+and Docker Desktop (or Docker Engine with Compose v2), with about 10 GB free
+for images.
+
+```bash
+git clone https://github.com/sonalilonkar1/LedgerMesh.git
+cd LedgerMesh
+uv sync --python 3.12                 # creates .venv; no manual activation needed
+
+make infra-up                         # builds and starts Kafka, etcd, 5 PostgreSQL, the APIs, web, monitoring
+make infra-smoke                      # expect: LedgerMesh infrastructure smoke test passed.
+LEDGERMESH_ENV=local make db-seed     # demo users and rewards; a fresh stack has none
+uv run ledgermesh-topics              # creates the 15 Kafka topics; once per fresh Kafka
+```
+
+Redeem with 2PC. `user-alice` starts with 10,000 points, and `reward-coffee`
+costs 100:
+
+```bash
+curl -s -X POST localhost:8000/v1/redemptions \
+  -H 'Idempotency-Key: try-2pc-1' -H 'Content-Type: application/json' \
+  -d '{"user_id":"user-alice","reward_id":"reward-coffee","quantity":1,"coordination_mode":"two_phase_commit"}'
+# -> 202 {"transaction_id":"…","status":"REQUESTED",…}
+curl -s localhost:8000/v1/redemptions/<transaction_id>   # within ~5 s: "status":"COMMITTED"
+curl -s localhost:8001/v1/wallets/user-alice             # "available_points":9900
+```
+
+To redeem with a Saga, first start the three Saga workers and the audit
+consumer, each in its own terminal:
+
+```bash
+make run-coordinator-saga
+make run-wallet-saga
+make run-catalog-saga
+make run-audit-consumer
+```
+
+Then send the same request with `"coordination_mode":"saga"` and a new
+`Idempotency-Key`. Within a few seconds it reaches `COMPLETED`, through
+`DEDUCTING_POINTS → POINTS_DEDUCTED → RESERVING_INVENTORY`.
+
+Open the web demo at http://localhost:8080 and click **Try Demo**.
+
+If a port is already in use, move it with its variable, for example
+`WEB_PORT=18080 make infra-up` (see [ports](docs/api-and-events.md#ports)).
+For any other problem, see the [runbook](docs/runbooks/README.md#local-stack-does-not-start).
+Stop the stack with `make infra-down`, which keeps the data, or
+`make infra-reset`, which deletes it.
 
 ## Try the Demo
 
@@ -34,7 +96,7 @@ The guest session lasts one hour and belongs to your browser only: other visitor
 make infra-up
 ```
 
-Then open http://localhost:8080 and click **Try Demo**. 2PC redemptions work straight away. Saga redemptions also need the Saga workers, each in its own terminal: `make run-coordinator-saga`, `make run-wallet-saga` and `make run-catalog-saga`. See [the web interface guide](docs/web.md) for how guest sessions work and their settings.
+Then run `LEDGERMESH_ENV=local make db-seed` once to load the demo rewards, open http://localhost:8080 and click **Try Demo**. 2PC redemptions work straight away. Saga redemptions also need the Kafka topics (`uv run ledgermesh-topics`, once) and the Saga workers, each in its own terminal: `make run-coordinator-saga`, `make run-wallet-saga` and `make run-catalog-saga`. See [the web interface guide](docs/web.md) for how guest sessions work and their settings.
 
 ## Architecture Overview
 
@@ -53,42 +115,41 @@ In the Saga workflow, commands identify work using `transaction_id` and `workflo
 
 In the 2PC workflow, the Coordinator durably records COMMIT or ABORT before notifying participants. Audit events are delivered asynchronously through a transactional outbox, so an Audit Ledger outage cannot block or reverse the transaction decision.
 
-Detailed architecture rules are maintained in ADR-001 rather than duplicated in this README.
+The [architecture overview](docs/architecture/overview.md) has the component diagram, the redemption state machines, and sequence diagrams for 2PC (happy path, abort, crash recovery), Saga (happy path, compensation), retries and leadership, as implemented. The rules themselves are in ADR-001. Where the code differs from ADR-001, the overview says so.
 
 ## Repository Structure
 
 ```text
 LedgerMesh/
-├── .github/
-│   ├── pull_request_template.md
-│   └── workflows/
-│       ├── ci.yml
-│       └── messaging.yml
+├── .github/workflows/      CI, contracts, images, security, deploy/rollback staging, hosted smoke
 ├── docs/
-│   ├── architecture/
-│   │   ├── ADR-001-ledgermesh-architecture-and-correctness.md
-│   │   └── ADR-002-hosted-staging.md
-│   ├── deployment/
-│   │   └── staging.md
-│   └── development.md
+│   ├── README.md           documentation index (start here)
+│   ├── architecture/       ADR-001, ADR-002, architecture overview and sequence diagrams
+│   ├── api-and-events.md   routes, ports, Kafka topics, event types
+│   ├── deployment/         hosted staging runbook
+│   ├── experiments/        LM-036 results, LM-037 analysis, how to reproduce
+│   ├── runbooks/           troubleshooting and recovery, alert runbook
+│   └── limitations.md      known limitations and stretch status
 ├── infra/
-│   └── staging/
+│   ├── compose.yaml        the local stack
+│   ├── k8s/                Kubernetes manifests (kind)
+│   ├── staging/            hosted staging: provisioning, deploy agent, Caddy, monitoring
+│   ├── prometheus/ alertmanager/ grafana/
+│   └── scripts/            db, seed, smoke tests, exporters, scans
 ├── libs/
-│   ├── contracts/
-│   └── messaging/
+│   ├── contracts/          OpenAPI and event JSON schemas, compatibility checks
+│   └── messaging/          envelope, Kafka publisher, inbox/outbox, retry and DLQ, topics, safeguards
 ├── services/
-│   ├── audit_ledger/
-│   ├── catalog/
-│   ├── coordinator/
-│   ├── identity/
-│   └── wallet/
-├── tests/
+│   ├── coordinator/        2PC workflow and recovery, Saga state machine, leadership
+│   ├── wallet/             balances; 2PC participant and Saga worker
+│   ├── catalog/            rewards and inventory; 2PC participant and Saga worker
+│   ├── audit_ledger/       append-only audit API and Kafka consumer
+│   ├── identity/           passwordless sign-in (LM-052)
+│   └── web/                landing page, guest demo, developer console
+├── tests/                  db, integration and invariants, load harness, experiments, infra, hosted, security
 ├── CONTRIBUTING.md
 ├── Makefile
-├── Project_Proposal.md
-├── pyproject.toml
-├── README.md
-└── uv.lock
+└── Project_Proposal.md
 ```
 
 The root Python environment owns the core service scaffold and its unit tests. The messaging library maintains a separate `pyproject.toml`, lockfile, and integration-test environment under `libs/messaging`.
@@ -120,15 +181,7 @@ Run all core formatting, linting, and unit-test checks:
 make check
 ```
 
-Expected baseline result:
-
-```text
-Ruff formatting check passed
-Ruff linting passed
-4 service health tests passed
-```
-
-A dependency deprecation warning from FastAPI/Starlette's test client may be displayed without failing the test suite.
+Expected result: Ruff reports no formatting or lint problems, and pytest ends with `N passed, M skipped`. Without the local stack, the database, Kafka and integration tests are skipped. With `make infra-up` running, most of them run too. On 2026-12-06, with the local stack running, it ended `1784 passed, 82 skipped` in about 4 minutes. The skipped tests include the hosted smoke suite, which runs only when `LEDGERMESH_HOSTED_BASE_URL` is set.
 
 ## Running the Core Services
 
@@ -169,8 +222,8 @@ includes its LM-010 idempotent creation, durable status, and transition API. See
 Service provides LM-052 sign-in by email with single-use links, server-side
 sessions and guest/user/operator roles, without any stored user secret; the
 guest demo needs no sign-in. See [authentication](docs/authentication.md) and
-[the Identity service guide](services/identity/README.md). The remaining
-workflow coordination and observability are added through their assigned issues.
+[the Identity service guide](services/identity/README.md). Every route is
+listed in the [API and event reference](docs/api-and-events.md).
 
 ## Core Development Commands
 
@@ -179,7 +232,7 @@ workflow coordination and observability are added through their assigned issues.
 | `make install` | Install or synchronize root dependencies |
 | `make format` | Format the service code and apply safe lint fixes |
 | `make lint` | Check formatting and linting |
-| `make test` | Run core service unit tests |
+| `make test` | Run the test suite (`services`, `libs/contracts/tests`, `tests`) |
 | `make check` | Run linting and unit tests |
 | `make security-scan` | Audit dependencies and scan Git history for secrets ([details](docs/security.md)) |
 
@@ -217,8 +270,9 @@ The main GitHub Actions workflows:
 - **`ci.yml`** checks formatting, linting, and core service unit tests.
 - **`messaging.yml`** runs messaging-library unit and Kafka integration tests.
 - **`contracts.yml`** validates the API and event contracts and their v1 compatibility.
-- **`images.yml`** builds, checks, scans, and publishes the service images.
+- **`images.yml`** and **`image-build.yml`** build, check, scan and publish the service images ([details](infra/IMAGES.md)).
 - **`security.yml`** scans Git history for secrets and audits dependencies ([details](docs/security.md)).
+- **`deploy-staging.yml`** deploys every commit on `main` to staging, runs the hosted smoke suite, and restores the last known good release on failure. **`rollback-staging.yml`** rolls back by hand, and **`hosted-smoke.yml`** runs the suite on demand ([staging runbook](docs/deployment/staging.md)).
 
 Before opening or updating a pull request, run the relevant local checks and include the results in the PR description.
 

@@ -293,8 +293,11 @@ Every top-level workflow declares `permissions: contents: read` (the reusable
 
 ## Known limitations
 
-- **No end-user authentication.** Public routes are open to anyone who can reach them.
-  This is a course demonstration; an authentication service is separate work.
+- **The redemption APIs do not check who is calling.** The Coordinator, Wallet and
+  Catalog routes are open to anyone who can reach them. Sign-in (LM-052,
+  [authentication](authentication.md)) is a separate Identity Service that runs only
+  locally, and the guest demo limits what the web app does on a guest's behalf, not
+  what the raw API accepts ([web](web.md#guest-demo)).
 - **Network placement is the only protection** for the service-to-service and internal
   service APIs listed above. A deployment must not publish the service ports directly.
 - **Kafka is PLAINTEXT** and the Compose databases publish their ports on the host. Both
