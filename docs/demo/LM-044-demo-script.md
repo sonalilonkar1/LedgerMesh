@@ -1,25 +1,14 @@
 # LM-044 final demonstration script
 
-## Objective
+This is a four-person, evidence-producing demonstration. Member 1 presents
+architecture and correctness; Member 2 operates normal 2PC and Saga flows;
+Member 3 operates faults and recovery; Member 4 presents observability and
+LM-037 results.
 
-Demonstrate normal 2PC and Saga processing, correctness under duplicate and
-out-of-order delivery, contention behavior, Coordinator failover, recovery,
-observability, and the measured LM-036/LM-037 comparison.
-
-This is a scripted demo, not a capacity benchmark. Use the local stack for
-repeatable fault injection and the hosted URL only for the guest happy path.
-
-## Roles
-
-| Role | Responsibility |
-|---|---|
-| Presenter | Explains architecture, protocol trade-offs, and conclusions. |
-| Operator | Runs commands, records transaction IDs, and performs fault injection. |
-| Observer | Watches Grafana/Prometheus/Jaeger, records timestamps, and switches to backup evidence if needed. |
-
-## Before the demo
+## 1. Prepare the local environment
 
 ```bash
+set -Eeuo pipefail
 make infra-up
 make infra-smoke
 LEDGERMESH_ENV=local make db-seed
@@ -28,123 +17,170 @@ make run-coordinator-saga
 make run-wallet-saga
 make run-catalog-saga
 make run-audit-consumer
+RUN_ID="$(date -u +%Y%m%dT%H%M%SZ)-lm044"
+OUT_DIR="$PWD/artifacts/lm044/$RUN_ID"
+mkdir -p "$OUT_DIR"
+make metrics-invariants >"$OUT_DIR/invariant-exporter.log" 2>&1 &
+EXPORTER_PID=$!
+cleanup() { kill "$EXPORTER_PID" 2>/dev/null || true; wait "$EXPORTER_PID" 2>/dev/null || true; }
+trap cleanup EXIT INT TERM
+curl --fail --silent --show-error http://localhost:9105/metrics >/dev/null
 ```
 
-Open these pages:
+Open Grafana (`http://localhost:3000`), Prometheus (`http://localhost:9090`),
+and Jaeger (`http://localhost:16686`).
 
-- Web demo: http://localhost:8080
-- Grafana: http://localhost:3000
-- Prometheus: http://localhost:9090
-- Jaeger: http://localhost:16686
-
-The operator should also keep a terminal ready for:
+## 2. Fail-closed correctness checks
 
 ```bash
-make infra-status
-make metrics-open
+check_invariants() {
+  local scenario="$1" file="$OUT_DIR/invariants-$1.txt"
+  curl --fail --silent --show-error http://localhost:9105/metrics | tee "$file" >/dev/null
+  grep -q '^ledgermesh_invariant_violations' "$file" || {
+    echo "No invariant metrics returned for $scenario" >&2; return 1;
+  }
+  awk '/^ledgermesh_invariant_violations/ && $NF != "0" && $NF != "0.0" { bad=1 }
+       END { exit bad }' "$file" || {
+    echo "Invariant violation detected for $scenario" >&2; return 1;
+  }
+}
+
+save_transaction() {
+  local tx_id="$1"
+  curl --fail --silent --show-error "http://localhost:8000/v1/redemptions/$tx_id" \
+    | tee "$OUT_DIR/$tx_id-status.json" >/dev/null
+  curl --fail --silent --show-error \
+    "http://localhost:8000/internal/v1/redemptions/$tx_id/transitions" \
+    | tee "$OUT_DIR/$tx_id-transitions.json" >/dev/null
+}
 ```
 
-## Demonstration order
+Each transaction must finish in `COMMITTED`, `ABORTED`, `COMPLETED`,
+`COMPENSATED`, or `FAILED`; no transaction may remain in an in-progress state.
+The history must contain one terminal outcome and no conflicting terminal
+outcome.
 
-### 1. Architecture and normal 2PC
-
-Explain that the Coordinator owns workflow state, Wallet owns points, Catalog
-owns inventory, and Audit Ledger owns the append-only audit trail. Submit a
-2PC redemption:
+## 3. Normal 2PC flow — Member 2
 
 ```bash
-curl -s -X POST localhost:8000/v1/redemptions \
-  -H 'Idempotency-Key: demo-2pc-1' \
-  -H 'Content-Type: application/json' \
-  -d '{"user_id":"user-alice","reward_id":"reward-coffee","quantity":1,"coordination_mode":"two_phase_commit"}'
+SCENARIO=normal-2pc
+response="$(curl --fail --silent --show-error -X POST localhost:8000/v1/redemptions \
+  -H "Idempotency-Key: $RUN_ID-2pc" -H 'Content-Type: application/json' \
+  -d '{"user_id":"user-alice","reward_id":"reward-coffee","quantity":1,"coordination_mode":"two_phase_commit"}')"
+echo "$response" | tee "$OUT_DIR/$SCENARIO-request.json"
+TX_ID="$(python3 -c 'import json,sys; print(json.load(sys.stdin)["transaction_id"])' <<<"$response")"
+python3 - "$TX_ID" <<'PY' | tee "$OUT_DIR/$SCENARIO-poll.jsonl"
+import json, sys, time, urllib.request
+tx_id=sys.argv[1]
+for _ in range(30):
+    with urllib.request.urlopen(f"http://localhost:8000/v1/redemptions/{tx_id}") as r: record=json.load(r)
+    print(json.dumps(record), flush=True)
+    if record["status"] in {"COMMITTED", "ABORTED"}: break
+    time.sleep(1)
+else: raise SystemExit(f"2PC transaction {tx_id} timed out")
+PY
+save_transaction "$TX_ID"
+check_invariants "$SCENARIO"
 ```
 
-Poll the returned transaction ID until `COMMITTED`, then show the Wallet
-balance, audit timeline, Coordinator transitions, and Jaeger trace.
+Expected result: HTTP `202`, followed normally by `COMMITTED`.
 
-### 2. Normal Saga
+## 4. Normal Saga flow — Member 2
 
-Submit the same business request with a new idempotency key and
-`"coordination_mode":"saga"`. Show the asynchronous state sequence and the
-Saga worker terminals. Explain that Saga may compensate instead of holding a
-prepared participant lock.
-
-### 3. Duplicate delivery
-
-Run the focused duplicate-delivery test and show that inbox/idempotency
-records prevent a second business mutation:
+Use the same command with a new idempotency key and Saga mode:
 
 ```bash
-uv run pytest tests/db/test_saga_duplicate_delivery.py -q
+SCENARIO=normal-saga
+response="$(curl --fail --silent --show-error -X POST localhost:8000/v1/redemptions \
+  -H "Idempotency-Key: $RUN_ID-saga" -H 'Content-Type: application/json' \
+  -d '{"user_id":"user-alice","reward_id":"reward-coffee","quantity":1,"coordination_mode":"saga"}')"
+echo "$response" | tee "$OUT_DIR/$SCENARIO-request.json"
+TX_ID="$(python3 -c 'import json,sys; print(json.load(sys.stdin)["transaction_id"])' <<<"$response")"
+python3 - "$TX_ID" <<'PY' | tee "$OUT_DIR/$SCENARIO-poll.jsonl"
+import json, sys, time, urllib.request
+tx_id=sys.argv[1]; terminal={"COMPLETED","COMPENSATED","FAILED","ABORTED"}
+for _ in range(60):
+    with urllib.request.urlopen(f"http://localhost:8000/v1/redemptions/{tx_id}") as r: record=json.load(r)
+    print(json.dumps(record), flush=True)
+    if record["status"] in terminal: break
+    time.sleep(1)
+else: raise SystemExit(f"Saga transaction {tx_id} timed out")
+PY
+save_transaction "$TX_ID"
+check_invariants "$SCENARIO"
 ```
 
-Point out the unchanged balance/inventory and the duplicate outcome in the
-logs or audit records.
+Expected result: `COMPLETED`, or an intentional compensation terminal state.
 
-### 4. Out-of-order delivery
+## 5. Duplicate and out-of-order delivery — Member 3
 
-Use the LM-035 harness scenario for duplicate/reorder delivery. Save the run
-directory and show that the final terminal outcome remains correct:
+These are explicit LM-035 faults, not contention scenarios:
 
 ```bash
-LEDGERMESH_ENV=local uv run python tests/load/run.py \
-  --mode saga --scenario balance-race --users 5 --run-time 30s
+for SCENARIO_FAULT in \
+  "duplicate-results|duplicate:wallet.results@10s+10s" \
+  "reorder-commands|reorder:wallet.commands@10s+10s"; do
+  SCENARIO="${SCENARIO_FAULT%%|*}"; FAULT="${SCENARIO_FAULT#*|}"
+  mkdir -p "$OUT_DIR/$SCENARIO"
+  uv run python tests/load/run.py --mode saga --users 5 --run-time 30s \
+    --settle-timeout 60s --fault "$FAULT" --out "$OUT_DIR/$SCENARIO" \
+    2>&1 | tee "$OUT_DIR/$SCENARIO/console.log"
+  check_invariants "$SCENARIO"
+done
 ```
 
-If the exact fault command differs in the current branch, use the scenario
-listed in `tests/load/README.md`; do not invent a new fault syntax during the
-presentation.
+The harness must exit successfully, all created transactions must settle, and
+no duplicate business mutation or conflicting terminal outcome may occur.
 
-### 5. Competing redemption/race
-
-Run both focused race suites:
+## 6. Contention and race behavior — Member 3
 
 ```bash
-uv run pytest tests/integration/test_2pc_competing.py -q
-uv run pytest tests/integration/test_saga_competing.py -q
+for SCENARIO in balance-race last-unit-race; do
+  mkdir -p "$OUT_DIR/$SCENARIO"
+  uv run python tests/load/run.py --mode saga --scenario "$SCENARIO" --users 5 \
+    --run-time 30s --settle-timeout 60s --out "$OUT_DIR/$SCENARIO" \
+    2>&1 | tee "$OUT_DIR/$SCENARIO/console.log"
+  check_invariants "$SCENARIO"
+done
 ```
 
-Explain that correctness is separate from business success: intentionally
-exhausted balance or stock may produce rejected business outcomes while the
-invariant checker remains clean.
+Contention may reject business requests, but all created transactions must
+settle and invariants must remain zero.
 
-### 6. Failure and recovery
-
-Run the controlled etcd minority failover demonstration:
+## 7. Coordinator failover — Member 3
 
 ```bash
-make etcd-minority-smoke
+make etcd-minority-smoke 2>&1 | tee "$OUT_DIR/etcd-minority-smoke.log"
 ```
 
-Show the elected leader, isolated Coordinator, lease loss, follower takeover,
-recovery of the in-flight transaction, and fencing rejection of the stale
-Coordinator. Keep the command output as evidence.
+Expected: the old leader loses its lease, the follower takes over, the
+in-flight transaction is recovered once, and the stale token is rejected.
 
-### 7. Observability
+## 8. Hosted guest flow — Member 2
 
-Show the same transaction in:
+Hosted URL: <https://34-83-5-88.sslip.io>. In a private browser window, select
+**Try Demo**, redeem once with 2PC, then start a new guest session and repeat
+with Saga. Failure scenarios are local-only.
 
-- structured logs using `transaction_id` and `correlation_id`;
-- Prometheus/Grafana metrics for throughput, latency, failures, leadership,
-  and invariants;
-- Jaeger spans crossing Coordinator, Wallet, Catalog, and Kafka paths;
-- the audit timeline.
+```bash
+LEDGERMESH_HOSTED_BASE_URL=https://34-83-5-88.sslip.io make hosted-smoke \
+  2>&1 | tee "$OUT_DIR/hosted-smoke.log"
+```
 
-### 8. Results and conclusion
+## 9. Observability and results — Member 4
 
-Show `docs/experiments/lm037/analysis.md` and explain the measured trade-offs:
+Show the same transaction in structured logs, Prometheus/Grafana, Jaeger, and
+the Audit Ledger using transaction and correlation IDs. Present
+`docs/experiments/lm037/analysis.md`, separating correctness, acceptance,
+business success, latency, recovery, blocking, and compensation.
 
-- 2PC has explicit participant blocking and lower baseline latency in the
-  measured baseline.
-- Saga is asynchronous and may incur higher completion latency or
-  compensation work.
-- Contention results are resource-exhaustion scenarios, not direct
-  apples-to-apples latency benchmarks.
-- Correctness is reported separately from acceptance and business success.
+If any invariant is non-zero, a run fails, or a transaction remains
+non-terminal, preserve IDs and logs and switch to backup evidence. Do not reset
+the environment first.
 
-## Stop condition
+## 10. Presentation outline
 
-If any invariant is non-zero, a transaction remains unresolved, the leader is
-ambiguous, or a service is unhealthy, stop the live demo and switch to the
-backup evidence package. Do not reset data while investigating a correctness
-failure.
+1. Problem, architecture, ownership, and correctness — Member 1.
+2. 2PC/Saga state transitions and normal processing — Member 2.
+3. Duplicate, reorder, contention, and failover — Member 3.
+4. Logs, metrics, traces, LM-037 results, limitations, and recommendation — Member 4.
