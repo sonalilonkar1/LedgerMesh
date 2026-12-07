@@ -141,6 +141,11 @@ case "$COMMAND" in
     status=0
     run_agent logs ${REST[@]+"${REST[@]}"} >"$tmp" || status=$?
     if [[ "$status" != 0 ]] || ! gzip -t "$tmp" 2>/dev/null; then
+      # Say what came back instead, so the next failure can be diagnosed:
+      # its size and the start of it with anything unprintable as dots.
+      echo "remote: got $(wc -c <"$tmp" | tr -d ' ') bytes; they start with:" >&2
+      head -c 160 "$tmp" | LC_ALL=C tr -c '[:print:]\n' '.' >&2
+      echo >&2
       rm -f "$tmp"
       die "the agent did not return a log bundle (exit $status)"
     fi

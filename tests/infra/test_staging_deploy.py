@@ -401,6 +401,43 @@ def test_redeploying_the_same_sha_is_idempotent(host):
     assert host.running_revisions() == {A}
 
 
+def lock_down(path: Path):
+    # What the deploy agent's umask 077 does to a downloaded bundle.
+    for item in [path, *path.rglob("*")]:
+        item.chmod(0o700 if item.is_dir() or os.access(item, os.X_OK) else 0o600)
+
+
+def assert_world_readable(path: Path):
+    for item in [path, *path.rglob("*")]:
+        mode = item.stat().st_mode & 0o777
+        assert mode & 0o044 == 0o044, f"{item} is {mode:o}"
+        if item.is_dir():
+            assert mode & 0o011 == 0o011, f"{item} is {mode:o}"
+
+
+def test_the_installed_bundle_is_readable_by_non_root_containers(host):
+    # Prometheus and Alertmanager run as uid 65534 and mount files from the
+    # bundle; a 0600 prometheus.yml kept Prometheus from starting.
+    (host.bundle / "monitoring" / "alerts").mkdir(parents=True)
+    (host.bundle / "monitoring" / "prometheus.yml").write_text("global: {}\n")
+    (host.bundle / "monitoring" / "alerts" / "rules.yml").write_text("groups: []\n")
+    lock_down(host.bundle)
+    host.publish(A)
+
+    assert host.deploy(A).returncode == 0
+    assert_world_readable(host.data / "releases" / A / "bundle")
+
+
+def test_redeploying_repairs_an_unreadable_installed_bundle(host):
+    host.publish(A)
+    assert host.deploy(A).returncode == 0
+    installed = host.data / "releases" / A / "bundle"
+    lock_down(installed)
+
+    assert host.deploy(A).returncode == 0
+    assert_world_readable(installed)
+
+
 def test_no_promote_leaves_the_previous_release_last_known_good(host):
     host.publish(A)
     host.publish(B)

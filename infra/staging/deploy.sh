@@ -630,11 +630,22 @@ apply_release() {
   return "$status"
 }
 
+# The bundle is public source (infra/staging at <sha>) and holds no secret:
+# render-env.sh and stack.sh write the env file and the SMTP password 0600
+# themselves. Containers that run as a non-root user (Prometheus and
+# Alertmanager as 65534, the exporters as the image user) mount files from it
+# read-only, so it must be world-readable. The deploy agent runs with umask
+# 077, which would otherwise leave every file 0600 and every directory 0700.
+make_bundle_readable() {
+  chmod -R u=rwX,go=rX "$1"
+}
+
 install_bundle() {
   # Copy this directory (infra/staging at <sha>) into the release, so a later
   # rollback uses exactly this Compose file, Caddyfile and stack.sh.
   local sha="$1" dest="$RELEASES/$1/bundle" tmp
   if [[ -d "$dest" && "$(cd -P "$dest" && pwd)" == "$SCRIPT_DIR" ]]; then
+    make_bundle_readable "$dest"
     return 0
   fi
   tmp="$RELEASES/$sha/bundle.new.$$"
@@ -645,9 +656,12 @@ install_bundle() {
   rm -f "$tmp/.env.local"
   find "$tmp" -name __pycache__ -type d -prune -exec rm -rf {} +
   if [[ -d "$dest" ]] && diff -r -q "$dest" "$tmp" >/dev/null 2>&1; then
+    # diff ignores modes, so an existing copy may still be unreadable.
     rm -rf "$tmp"
+    make_bundle_readable "$dest"
     return 0
   fi
+  make_bundle_readable "$tmp"
   rm -rf "$dest"
   mv "$tmp" "$dest"
 }

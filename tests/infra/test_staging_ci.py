@@ -268,6 +268,9 @@ args = sys.argv[1:]
 assert args[:2] == ["-n", "/usr/local/sbin/ledgermesh-deploy"], args
 with open(os.environ["FAKE_SUDO_LOG"], "a") as log:
     log.write(json.dumps(args[2:]) + "\\n")
+if args[2] == "logs" and os.environ.get("FAKE_REMOTE_STDOUT"):
+    sys.stdout.write(os.environ["FAKE_REMOTE_STDOUT"])
+    sys.exit(0)
 if args[2] == "logs" and not os.environ.get("FAKE_REMOTE_EXIT"):
     buffer = io.BytesIO()
     with tarfile.open(fileobj=buffer, mode="w:gz") as out:
@@ -406,6 +409,16 @@ def test_remote_logs_saves_the_agent_output(remote, tmp_path):
     assert sudo == [["logs", "--sha", HEAD]]
     with tarfile.open(out) as bundle:
         assert bundle.getnames() == ["container-logs.txt"]
+
+
+def test_remote_logs_shows_what_came_back_when_it_is_not_a_bundle(remote, tmp_path):
+    out = tmp_path / "logs.tgz"
+    result, _, _ = remote("logs", str(out), FAKE_REMOTE_STDOUT="Creating directory '/home/sa_1'.\n")
+
+    assert result.returncode == 2
+    assert "got 33 bytes; they start with:" in result.stderr
+    assert "Creating directory '/home/sa_1'." in result.stderr
+    assert not out.exists()
 
 
 def test_remote_logs_writes_nothing_when_the_agent_fails(remote, tmp_path):
