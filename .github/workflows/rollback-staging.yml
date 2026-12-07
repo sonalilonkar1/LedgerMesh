@@ -83,6 +83,14 @@ jobs:
           workload_identity_provider: ${{ vars.GCP_WORKLOAD_IDENTITY_PROVIDER }}
           service_account: ${{ vars.GCP_DEPLOY_SERVICE_ACCOUNT }}
 
+      # gcloud compute ssh takes the OS Login user from core/account, which a
+      # Workload Identity credential file leaves unset; without it gcloud crashes
+      # with "quote_from_bytes() expected bytes".
+      - name: Set the gcloud account to the deploy service account
+        env:
+          DEPLOY_SERVICE_ACCOUNT: ${{ vars.GCP_DEPLOY_SERVICE_ACCOUNT }}
+        run: echo "CLOUDSDK_CORE_ACCOUNT=$DEPLOY_SERVICE_ACCOUNT" >> "$GITHUB_ENV"
+
       - name: Resolve the target to a commit
         id: resolve
         run: |

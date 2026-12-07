@@ -97,6 +97,28 @@ def test_google_credentials_only_where_the_vm_is_reached(workflow):
             assert "id-token" not in job["permissions"], name
 
 
+@pytest.mark.parametrize("path", [DEPLOY, ROLLBACK, SMOKE], ids=lambda p: p.name)
+def test_gcloud_knows_its_account_after_every_google_login(path):
+    # gcloud compute ssh reads the OS Login user from core/account. The
+    # Workload Identity credential file does not set it, and gcloud then
+    # crashes with "quote_from_bytes() expected bytes" before connecting.
+    data = load(path)
+    for name, job in data["jobs"].items():
+        job_steps = job.get("steps", [])
+        for index, step in enumerate(job_steps):
+            if not str(step.get("uses", "")).startswith("google-github-actions/auth@"):
+                continue
+            following = job_steps[index + 1]
+            assert (
+                following["env"]["DEPLOY_SERVICE_ACCOUNT"]
+                == "${{ vars.GCP_DEPLOY_SERVICE_ACCOUNT }}"
+            ), name
+            assert following["run"] == (
+                'echo "CLOUDSDK_CORE_ACCOUNT=$DEPLOY_SERVICE_ACCOUNT" >> "$GITHUB_ENV"'
+            ), name
+            assert following.get("if") == step.get("if"), name
+
+
 def test_deploy_triggers_only_after_images_publish_on_main_or_by_hand():
     data = load(DEPLOY)
     images_name = yaml.safe_load((WORKFLOWS / "images.yml").read_text())["name"]

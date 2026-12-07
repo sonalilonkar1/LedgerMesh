@@ -144,10 +144,13 @@ else
 fi
 if sudo -n -l /usr/local/sbin/ledgermesh-deploy >/dev/null 2>&1; then echo "agent=allowed"; else echo "agent=refused"; fi'
 ssh_status=0
+ssh_errors="$(mktemp)"
+trap 'rm -f "$ssh_errors"' EXIT
 answers="$("${G[@]}" compute ssh "$VM" --zone "$ZONE" --tunnel-through-iap \
-  --ssh-key-expire-after 1h --command "bash -c $(printf '%q' "$remote")" 2>/dev/null)" || ssh_status=$?
+  --ssh-key-expire-after 1h --command "bash -c $(printf '%q' "$remote")" 2>"$ssh_errors")" || ssh_status=$?
 if [[ "$ssh_status" != 0 ]]; then
-  fail "SSH to $VM as the deploy identity (exit $ssh_status)"
+  # The last line of gcloud's output says why (it never contains a token).
+  fail "SSH to $VM as the deploy identity (exit $ssh_status): $(grep -v '^$' "$ssh_errors" | tail -1)"
 else
   for check in sudo sudo-other metadata-token; do
     case "$answers" in

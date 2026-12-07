@@ -20,6 +20,7 @@ SCRIPT = ROOT / "infra" / "staging" / "check-deploy-access.sh"
 
 #   FAKE_ALLOW=<words>  a call containing <words> succeeds instead of being refused
 #   FAKE_VM=<lines>     what the SSH session prints
+#   FAKE_SSH_ERROR=<s>  the SSH session fails with this message
 FAKE_GCLOUD = f"""#!{sys.executable}
 import json, os, sys
 
@@ -28,6 +29,10 @@ with open(os.environ["FAKE_LOG"], "a") as log:
     log.write(json.dumps(args) + "\\n")
 joined = " ".join(args)
 if "compute ssh" in joined:
+    if os.environ.get("FAKE_SSH_ERROR"):
+        sys.stderr.write("WARNING: Using OS Login user [sa_1] instead\\n\\n")
+        sys.stderr.write(os.environ["FAKE_SSH_ERROR"] + "\\n\\n")
+        sys.exit(1)
     print(os.environ["FAKE_VM"])
     sys.exit(0)
 if "print-access-token" in joined and "ledgermesh-staging-vm@" not in joined:
@@ -139,6 +144,16 @@ def test_fails_when_the_deploy_agent_cannot_run(check):
 
     assert result.returncode == 1
     assert "deploy agent could not run" in result.stdout
+
+
+def test_a_failed_ssh_session_says_why(check):
+    error = "ERROR: gcloud crashed (TypeError): quote_from_bytes() expected bytes"
+    result, _ = check(FAKE_SSH_ERROR=error)
+
+    assert result.returncode == 1
+    assert (
+        f"FAIL  SSH to ledgermesh-staging as the deploy identity (exit 1): {error}" in result.stdout
+    )
 
 
 def test_fails_when_the_credentials_do_not_work_instead_of_reporting_refusals(check):
