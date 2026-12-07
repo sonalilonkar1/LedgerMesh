@@ -1,128 +1,58 @@
-# LM-044 speaker and operator roles
+# LM-044 Speaker Roles
 
-The demonstration has four team members. Each member owns one section and
-should rehearse both the live steps and the corresponding backup evidence.
+Replace the placeholders with the four team members' names before merging. Handoff order is Member 1 → Member 2 → Member 3 → Member 4.
 
-## Member 1 — Architecture and correctness
+| Handoff | Presenter | Responsibility | Evidence |
+|---|---|---|---|
+| 1 | Member 1 — [Name] | Architecture, correctness, and 2PC/Saga explanation | Architecture narrative |
+| 2 | Member 2 — [Name] | Local startup, UI, normal 2PC, and normal Saga | Transaction IDs and terminal states |
+| 3 | Member 3 — [Name] | Duplicate, reorder, 2PC race, Saga race, and etcd failover | Harness run IDs and logs |
+| 4 | Member 4 — [Name] | Metrics, Jaeger, audit events, invariants, limitations, and backup evidence | Dashboards, trace, and evidence index |
 
-Responsibilities:
+## Member 1 — architecture and correctness
 
-- Introduce LedgerMesh and the project objective.
-- Explain service ownership: Coordinator, Wallet, Catalog, Audit Ledger, Kafka,
-  PostgreSQL, and etcd.
-- Explain the 2PC and Saga workflows.
-- Explain idempotency, inbox/outbox processing, fencing tokens, and correctness
-  invariants.
-- Introduce the demo sequence and hand off to Member 2.
+Explain the Coordinator, Wallet, Catalog, Audit Ledger, Kafka, PostgreSQL, etcd, and observability boundaries. Explain that business rejection is not automatically a correctness failure: correctness requires no invariant violations, no conflicting terminal outcomes, and no unresolved transaction after settlement.
 
-Opening points:
+Explain that 2PC provides a durable all-or-nothing decision but can block while participants are prepared. Saga is asynchronous and may compensate completed steps when a later step fails.
 
-1. LedgerMesh is a distributed rewards-redemption system.
-2. The same business operation can run through 2PC or Saga.
-3. Each service owns its own database.
-4. Correctness is evaluated separately from availability and business success.
+Handoff: “Member 2 will show the same redemption workflow operating normally in both coordination modes.”
 
-## Member 2 — Normal processing operator
+## Member 2 — startup and normal operation
 
-Responsibilities:
+Keep the service terminals open and follow Sections 1, 3, and 4 of LM-044-demo-script.md. Show the local UI at http://localhost:8080, then a normal 2PC redemption and a normal Saga redemption with different idempotency keys. Show each transaction ID, terminal state, and transition history.
 
-- Confirm that the local stack is healthy.
-- Run the normal 2PC redemption.
-- Show the `REQUESTED` to terminal transition.
-- Run the normal Saga redemption.
-- Show the asynchronous Saga state sequence.
-- Display the transaction status, transition history, audit event, and trace.
-- Hand off to Member 3 for fault scenarios.
+Do not run a resetting load scenario after creating these transactions. The default harness reset deletes database data.
 
-Commands:
+Handoff: “Member 3 will introduce duplicate, reordered, concurrent, and failure conditions and verify that the system remains correct.”
 
-```bash
-make infra-status
-make infra-smoke
-```
+## Member 3 — faults and contention
 
-Expected results:
+Use the module form consistently:
 
-- 2PC reaches `COMMITTED`.
-- Saga reaches its expected terminal state.
-- The transaction ID and correlation ID are visible across logs and traces.
+    LEDGERMESH_ENV=local uv run python -m tests.load.run
 
-## Member 3 — Fault injection and recovery operator
+Demonstrate duplicate Saga result delivery, out-of-order Saga command delivery, balance-race in both two_phase_commit and saga modes with --users 20, and make etcd-minority-smoke.
 
-Responsibilities:
+Save every run under the evidence directory and record its run ID. After every scenario, wait for a fresh invariant result and require zero violations. Race scenarios intentionally compete for one balance/resource, so rejected business outcomes are expected; all work must still settle correctly.
 
-- Demonstrate duplicate delivery.
-- Demonstrate out-of-order delivery.
-- Demonstrate competing redemptions/races.
-- Run the Coordinator failover test.
-- Explain the expected behavior before and after each fault.
-- Stop the live demo if an invariant is violated or a transaction remains
-  unresolved.
-- Switch to backup evidence if live infrastructure fails.
+Handoff: “Member 4 will verify the results through metrics, traces, audit events, and the correctness exporter.”
 
-Commands:
+## Member 4 — observability and conclusions
 
-```bash
-uv run pytest tests/db/test_saga_duplicate_delivery.py -q
-uv run pytest tests/integration/test_2pc_competing.py -q
-uv run pytest tests/integration/test_saga_competing.py -q
-make etcd-minority-smoke
-```
+Open Grafana at http://localhost:3000, Prometheus at http://localhost:9090, and Jaeger at http://localhost:16686. Show Coordinator metrics, the Jaeger trace, audit events, fresh ledgermesh_invariant_check_up 1.0, ledgermesh_invariant_violations 0.0, and saved run IDs.
 
-Expected evidence:
+Explain that fault injection is local, hosted staging is health-check-only until its UI route is fixed, contention latency is not an apples-to-apples comparison because 2PC and Saga create different offered loads, and the experiments are preliminary single-host measurements.
 
-- Duplicate processing does not apply the business mutation twice.
-- Out-of-order events do not create a conflicting terminal outcome.
-- Competing requests preserve correctness invariants.
-- The follower Coordinator recovers the in-flight transaction.
-- A stale fencing token is rejected.
+Close with the measured conclusion: 2PC is preferred when a durable coordinated decision and explicit blocking matter; Saga is preferred when asynchronous progress and compensation are acceptable. The choice depends on workload, correctness, and recovery behavior—not business-success rate alone.
 
-## Member 4 — Observability and results presenter
+## Final rehearsal
 
-Responsibilities:
+Run the exact final demo script before updating the PR:
 
-- Show structured logs using transaction and correlation IDs.
-- Show Prometheus/Grafana metrics.
-- Show the Jaeger trace across the redemption path.
-- Show the Audit Ledger timeline.
-- Present the LM-036/LM-037 comparison charts.
-- Explain the measured 2PC versus Saga trade-offs.
-- Discuss limitations and unexpected results.
-- Close the presentation and answer questions.
-
-Observability pages:
-
-- Grafana: http://localhost:3000
-- Prometheus: http://localhost:9090
-- Jaeger: http://localhost:16686
-
-Closing points:
-
-- 2PC provides an explicit durable decision but can block while participants
-  are prepared.
-- Saga is asynchronous and may require compensation.
-- Correctness must be considered separately from acceptance rate and business
-  success rate.
-- Contention results represent intentionally exhausted resources and are not
-  direct latency comparisons.
-- The measured conclusions are preliminary single-host results, not production
-  capacity claims.
-
-## Handoff order
-
-1. Member 1 explains the architecture and correctness model.
-2. Member 2 demonstrates normal 2PC and Saga processing.
-3. Member 3 demonstrates faults, races, and recovery.
-4. Member 4 presents observability, results, limitations, and conclusions.
-
-## Backup responsibility
-
-Each member must know the backup artifact for their section:
-
-- Member 1: architecture diagrams and state-machine documentation.
-- Member 2: happy-path screenshots and transaction responses.
-- Member 3: saved fault-injection and failover command output.
-- Member 4: Grafana, Jaeger, and LM-037 result screenshots.
-
-Never include database passwords, authentication tokens, cookies, or other
-secrets in screenshots, recordings, or committed artifacts.
+    bash -n infra/scripts/etcd-minority-smoke.sh
+    git diff --check
+    make infra-smoke
+    make metrics-invariants
+    uv run pytest tests/integration/test_2pc_competing.py -q
+    uv run pytest tests/integration/test_saga_competing.py -q
+    make etcd-minority-smoke
