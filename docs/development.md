@@ -32,6 +32,16 @@ make infra-status
 make infra-smoke
 ```
 
+A fresh stack has no users or rewards. Load the deterministic seed data, and
+create the Kafka topics before starting any Saga worker:
+
+```bash
+LEDGERMESH_ENV=local make db-seed
+uv run ledgermesh-topics
+```
+
+When something does not start, see [the operations runbook](runbooks/README.md).
+
 Stop the stack while preserving its named volumes:
 
 ```bash
