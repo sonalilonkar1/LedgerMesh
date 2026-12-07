@@ -36,6 +36,28 @@ The archive contains saved transaction results, valid load-test runs, invariant 
 
 Only the retained valid runs are included in the zero-invariant-violation claim.
 
+## Member 3 fresh local runs (7 December 2026)
+
+Re-run locally (Docker Compose, `LEDGERMESH_ENV=local`) so that each of Shirisha's scenarios has its own screenshots. These are local results, not staging.
+
+| Scenario | Run ID/evidence | Result | Screenshots |
+|---|---|---|---|
+| Coordinator failover | `make etcd-minority-smoke` | Tokens 22 → 24; `ABORT_DECIDED` → `ABORTED` once; fresh `COMMITTED`; old token 409; passed | `member3-etcd-failover.png` |
+| Duplicate delivery (`wallet.commands`) | `20261207T210313Z-saga-u5-f0445b` | Valid; 82 `COMPLETED`; copy consumed; one deduction; 0 violations | `member3-saga-duplicate-*.png` |
+| Out-of-order delivery (`catalog.commands`) | `20261207T210628Z-saga-u5-916abe` | Valid; 82 `COMPLETED`; 2 copies replayed newest first and consumed; one reservation each; 0 violations | `member3-saga-reorder-*.png` |
+| 2PC balance race | `20261207T210908Z-two_phase_commit-u20-e95e31` | Valid; 1 `COMMITTED`, 739 `ABORTED`; balance 150 → 50; 0 violations | `member3-2pc-race-*.png` |
+| Saga balance race | `20261207T211349Z-saga-u20-0af597` | Valid; 1 `COMPLETED`, 3,160 `FAILED`, 0 `COMPENSATED`; balance 150 → 50; 0 violations | `member3-saga-race-*.png` |
+| Invariants | live exporter, 13:36 PST, plus each run's `run.json` | `check_up 1.0`; every invariant `0.0`; all four runs 0 violations | `member3-invariants-*.png` |
+
+**Excluded:** `20261207T211135Z-saga-u20-6cba63`, the first Saga race attempt.
+- It was marked `RUN INVALID` because about 1,800 redemptions were still in progress when the default 30-second settle window ended (INV-07).
+- They finished shortly afterwards (1 `COMPLETED`, the rest `FAILED`, balance 50).
+- It was rerun with `--settle-timeout 3m` as `…0af597`.
+
+`20261207T210143Z-saga-u5-7ca74c` is also not used. It was valid, but the duplicated command belonged to a redemption that had already failed for insufficient points, so it shows no business effect. It was rerun with `--think-time 2-3` as `…f0445b`.
+
+The run folders are under `artifacts/load/` on Shirisha's laptop (not committed).
+
 ## Committed screenshot evidence
 
 Screenshots are committed under:
