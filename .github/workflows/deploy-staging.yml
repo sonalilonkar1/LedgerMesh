@@ -147,6 +147,14 @@ jobs:
           workload_identity_provider: ${{ vars.GCP_WORKLOAD_IDENTITY_PROVIDER }}
           service_account: ${{ vars.GCP_DEPLOY_SERVICE_ACCOUNT }}
 
+      # gcloud compute ssh takes the OS Login user from core/account, which a
+      # Workload Identity credential file leaves unset; without it gcloud crashes
+      # with "quote_from_bytes() expected bytes".
+      - name: Set the gcloud account to the deploy service account
+        env:
+          DEPLOY_SERVICE_ACCOUNT: ${{ vars.GCP_DEPLOY_SERVICE_ACCOUNT }}
+        run: echo "CLOUDSDK_CORE_ACCOUNT=$DEPLOY_SERVICE_ACCOUNT" >> "$GITHUB_ENV"
+
       - name: Check the deploy identity cannot read secrets or get root
         run: bash infra/staging/check-deploy-access.sh
 
@@ -203,6 +211,14 @@ jobs:
           workload_identity_provider: ${{ vars.GCP_WORKLOAD_IDENTITY_PROVIDER }}
           service_account: ${{ vars.GCP_DEPLOY_SERVICE_ACCOUNT }}
 
+      # gcloud compute ssh takes the OS Login user from core/account, which a
+      # Workload Identity credential file leaves unset; without it gcloud crashes
+      # with "quote_from_bytes() expected bytes".
+      - name: Set the gcloud account to the deploy service account
+        env:
+          DEPLOY_SERVICE_ACCOUNT: ${{ vars.GCP_DEPLOY_SERVICE_ACCOUNT }}
+        run: echo "CLOUDSDK_CORE_ACCOUNT=$DEPLOY_SERVICE_ACCOUNT" >> "$GITHUB_ENV"
+
       - name: Mark the release last known good
         run: bash infra/staging/ci/remote.sh promote "$SHA"
 
@@ -255,6 +271,14 @@ jobs:
         with:
           workload_identity_provider: ${{ vars.GCP_WORKLOAD_IDENTITY_PROVIDER }}
           service_account: ${{ vars.GCP_DEPLOY_SERVICE_ACCOUNT }}
+
+      # gcloud compute ssh takes the OS Login user from core/account, which a
+      # Workload Identity credential file leaves unset; without it gcloud crashes
+      # with "quote_from_bytes() expected bytes".
+      - name: Set the gcloud account to the deploy service account
+        env:
+          DEPLOY_SERVICE_ACCOUNT: ${{ vars.GCP_DEPLOY_SERVICE_ACCOUNT }}
+        run: echo "CLOUDSDK_CORE_ACCOUNT=$DEPLOY_SERVICE_ACCOUNT" >> "$GITHUB_ENV"
 
       # First, while the failing containers may still be there. The bundle
       # also holds deploy.sh's own failure bundle, taken before its rollback.

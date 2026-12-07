@@ -108,6 +108,15 @@ jobs:
           workload_identity_provider: ${{ vars.GCP_WORKLOAD_IDENTITY_PROVIDER }}
           service_account: ${{ vars.GCP_DEPLOY_SERVICE_ACCOUNT }}
 
+      # gcloud compute ssh takes the OS Login user from core/account, which a
+      # Workload Identity credential file leaves unset; without it gcloud crashes
+      # with "quote_from_bytes() expected bytes".
+      - name: Set the gcloud account to the deploy service account
+        if: steps.plan.outputs.fixtures == 'true'
+        env:
+          DEPLOY_SERVICE_ACCOUNT: ${{ vars.GCP_DEPLOY_SERVICE_ACCOUNT }}
+        run: echo "CLOUDSDK_CORE_ACCOUNT=$DEPLOY_SERVICE_ACCOUNT" >> "$GITHUB_ENV"
+
       - name: Check the running revision on the VM
         if: steps.plan.outputs.fixtures == 'true' && inputs.expected_revision != ''
         run: bash infra/staging/ci/remote.sh status --expect "$EXPECTED_REVISION"
