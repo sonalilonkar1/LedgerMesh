@@ -37,6 +37,13 @@ minutes. Then use this index.
 | [LM-036 results](experiments/lm036/README.md) | The published 48-trial result set |
 | [LM-037 analysis](experiments/lm037/analysis.md) | Comparison table, charts, conclusions, recommendations |
 
+## Final demonstration
+
+- [LM-044 demo script](demo/LM-044-demo-script.md)
+- [LM-044 rehearsal checklist](demo/LM-044-rehearsal-checklist.md)
+- [LM-044 speaker roles](demo/LM-044-speaker-roles.md)
+- [LM-044 backup evidence](demo/LM-044-backup-evidence.md)
+
 ## Operate
 
 | Page | What it covers |
