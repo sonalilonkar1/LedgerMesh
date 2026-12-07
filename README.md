@@ -26,6 +26,7 @@ Start with the [documentation index](docs/README.md). The most-used pages:
 - [Hosted Smoke Suite](tests/hosted/README.md): end-to-end checks of a deployed environment through its public URL (`make hosted-smoke`), run after every staging deploy
 - [Security and Operational Safeguards](docs/security.md): `LEDGERMESH_ENV`, internal-route protection, safe errors, and the dependency, secret, and container scan results
 - [Contributing Guide](CONTRIBUTING.md): branch naming, commits, reviews, and pull-request expectations
+- [Final demonstration](docs/demo/LM-044-demo-script.md): live demo sequence, roles, rehearsal checklist, and backup evidence
 
 ## Quickstart
 
