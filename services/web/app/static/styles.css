@@ -488,3 +488,12 @@ table.data th { background: var(--bg-subtle); }
 .timeline li.success strong { color: var(--brand); }
 #progress { border-top: 3px solid var(--brand); }
 .txid { background: var(--bg-subtle); }
+
+/* Failure cases (guest demo): failures are red, a Saga's compensation is copper. */
+.panel-head .failure-hint { flex-basis: 100%; }
+.rewards td.sold-out { color: var(--muted); }
+.timeline li.failure::before { background: var(--bad); border-color: var(--bad); }
+.timeline li.failure strong { color: var(--bad); }
+.timeline li.compensation::before { background: var(--saga); border-color: var(--saga); }
+.timeline li.compensation strong { color: var(--saga); }
+.status.failure { color: var(--bad); background: var(--bad-soft); border-color: color-mix(in srgb, var(--bad) 30%, transparent); }

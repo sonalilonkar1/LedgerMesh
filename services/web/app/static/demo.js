@@ -79,12 +79,19 @@ async function refreshSession() {
 }
 
 // Large seeded inventories read better as "In stock" than as a raw count.
+// A sold out reward keeps its Redeem button: redeeming it is the demo's
+// failure case (2PC aborts, a Saga refunds the points).
 function formatStock(body) {
   for (const row of body.rows) {
     const stockCell = row.cells[2];
     if (row.cells.length < 5 || !stockCell) continue;
     const stock = Number(stockCell.textContent);
     if (!Number.isFinite(stock)) continue;
+    if (stock === 0) {
+      stockCell.textContent = "Sold out";
+      stockCell.className = "sold-out";
+      continue;
+    }
     stockCell.textContent = stock > 9999 ? "In stock" : stock.toLocaleString();
   }
 }

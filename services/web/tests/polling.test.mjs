@@ -12,6 +12,7 @@ import {
   isFinished,
   nextPoll,
   outcome,
+  stepKind,
 } from "../app/static/polling.js";
 
 test("finished redemptions stop polling", () => {
@@ -60,6 +61,29 @@ test("outcomes map to the status colours", () => {
   assert.equal(outcome("COMMITTED"), "success");
   assert.equal(outcome("COMPENSATED"), "failure");
   assert.equal(outcome("DEDUCTING_POINTS"), "pending");
+});
+
+test("a failed redemption stops polling with a red pill", () => {
+  // 2PC on a sold out reward, Saga on a sold out reward, Saga without enough points.
+  for (const status of ["ABORTED", "COMPENSATED", "FAILED"]) {
+    assert.deepEqual(nextPoll({ status, elapsedMs: 0 }), { action: "stop" });
+    assert.equal(outcome(status), "failure");
+  }
+  // A Saga still refunding is not finished.
+  assert.equal(nextPoll({ status: "COMPENSATING", elapsedMs: 0 }).action, "continue");
+  assert.equal(outcome("COMPENSATING"), "pending");
+});
+
+test("timeline steps: failures are red, compensation is copper", () => {
+  assert.equal(stepKind("ABORT_DECIDED"), "failure");
+  assert.equal(stepKind("ABORTED"), "failure");
+  assert.equal(stepKind("FAILED"), "failure");
+  assert.equal(stepKind("COMPENSATING"), "compensation");
+  assert.equal(stepKind("COMPENSATED"), "compensation");
+  assert.equal(stepKind("COMMITTED"), "success");
+  assert.equal(stepKind("COMPLETED"), "success");
+  assert.equal(stepKind("PREPARING"), "pending");
+  assert.equal(stepKind("POINTS_DEDUCTED"), "pending");
 });
 
 // --- One polling loop (Check now during a request) -----------------------------
