@@ -11,37 +11,76 @@
     <link rel="stylesheet" href="/static/styles.css" />
   </head>
   <body class="landing">
+    <nav class="topbar" aria-label="Main">
+      <div class="topbar-inner">
+        <a class="brand" href="/" aria-label="LedgerMesh home">
+          <span class="brand-mark" aria-hidden="true"></span>
+          LedgerMesh
+        </a>
+        <div class="topnav">
+          <a href="#how">How it works</a>
+          <a href="#compare">Protocols</a>
+          <a href="#results">Results</a>
+          <a href="https://github.com/sonalilonkar1/LedgerMesh">GitHub</a>
+        </div>
+        <a class="button small" href="/demo">Open demo</a>
+      </div>
+    </nav>
+
     <header class="hero">
-      <p class="eyebrow">CMPE 273 · Distributed systems project</p>
-      <h1>LedgerMesh</h1>
-      <p class="lead">
-        A loyalty-rewards system where every redemption spans independent services,
-        each with its own database. It keeps them consistent two different ways,
-        Two-Phase Commit and a Saga, so you can compare them side by side.
-      </p>
-      <p class="actions">
-        <a id="try-demo" class="button large" href="/demo">Try Demo</a>
-        <span class="muted">No account or email needed.</span>
-      </p>
+      <div class="hero-copy">
+        <p class="kicker">Distributed transactions for loyalty rewards</p>
+        <h1>Every redemption commits everywhere, or nowhere.</h1>
+        <p class="lead">
+          LedgerMesh redeems rewards across independent Wallet and Catalog services,
+          each with its own database, and keeps them consistent with Two-Phase Commit
+          or a Saga. Pick a protocol and watch the transaction settle.
+        </p>
+        <p class="actions">
+          <a id="try-demo" class="button large" href="/demo">Try Demo</a>
+          <a class="button large secondary" href="#how">How it works</a>
+        </p>
+        <p class="fineprint">No account or email needed. Guest data is private and expires after one hour.</p>
+      </div>
+
+      <div class="preview" aria-hidden="true">
+        <div class="preview-head">
+          <span class="preview-title">Redemption</span>
+          <span class="status success">COMMITTED</span>
+        </div>
+        <dl class="preview-meta">
+          <div><dt>Protocol</dt><dd>Two-Phase Commit</dd></div>
+          <div><dt>Reward</dt><dd>Coffee voucher</dd></div>
+          <div><dt>Points</dt><dd>100</dd></div>
+        </dl>
+        <ol class="timeline">
+          <li class="pending"><strong>start → REQUESTED</strong><time>3:23:44 PM</time><span class="muted">Coordinator records the request</span></li>
+          <li class="pending"><strong>REQUESTED → PREPARING</strong><time>3:23:46 PM</time><span class="muted">Wallet and Catalog asked to prepare</span></li>
+          <li class="pending"><strong>PREPARING → COMMIT_DECIDED</strong><time>3:23:46 PM</time><span class="muted">Both participants voted yes</span></li>
+          <li class="success"><strong>COMMIT_DECIDED → COMMITTED</strong><time>3:23:46 PM</time><span class="muted">Decision acknowledged by all</span></li>
+        </ol>
+      </div>
     </header>
 
     <main>
-      <section aria-labelledby="how-heading">
-        <h2 id="how-heading">What happens when you redeem</h2>
-        <ol class="steps">
-          <li><strong>Coordinator</strong> records the request and picks the protocol.</li>
-          <li><strong>Wallet</strong> deducts your points in its own database.</li>
-          <li><strong>Catalog</strong> reserves the reward's inventory in its database.</li>
-          <li><strong>Audit Ledger</strong> keeps an append-only record of every outcome.</li>
+      <section id="how" class="block" aria-labelledby="how-heading">
+        <div class="block-head">
+          <h2 id="how-heading">What happens when you redeem</h2>
+          <p class="muted">No database is shared, so a redemption is a distributed transaction: either both the points and the inventory change, or neither does.</p>
+        </div>
+        <ol class="services">
+          <li><span class="svc">Coordinator</span><p>Records the request, picks the protocol and drives it to a final outcome.</p></li>
+          <li><span class="svc">Wallet</span><p>Deducts your points in its own database, exactly once.</p></li>
+          <li><span class="svc">Catalog</span><p>Reserves the reward's inventory in its own database.</p></li>
+          <li><span class="svc">Audit Ledger</span><p>Keeps an append-only record of every outcome.</p></li>
         </ol>
-        <p class="muted">
-          No database is shared, so a redemption is a distributed transaction: either
-          both the points and the inventory change, or neither does.
-        </p>
       </section>
 
-      <section aria-labelledby="compare-heading">
-        <h2 id="compare-heading">Two-Phase Commit vs Saga</h2>
+      <section id="compare" class="block" aria-labelledby="compare-heading">
+        <div class="block-head">
+          <h2 id="compare-heading">Two-Phase Commit vs Saga</h2>
+          <p class="muted">Same services, same data, two coordination strategies.</p>
+        </div>
         <div class="table-scroll">
           <table class="compare">
             <thead>
@@ -73,31 +112,52 @@
         </div>
       </section>
 
-      <section aria-labelledby="inside-heading">
-        <h2 id="inside-heading">What's inside</h2>
+      <section id="results" class="block" aria-labelledby="results-heading">
+        <div class="block-head">
+          <h2 id="results-heading">Measured, not assumed</h2>
+          <p class="muted">From 48 controlled trials, all valid, with correctness checked after each one.</p>
+        </div>
+        <dl class="stats">
+          <div><dt>Time to final outcome</dt><dd>0.10 s <span>2PC</span></dd><dd class="vs">0.76 s <span>Saga</span></dd></div>
+          <div><dt>During a Kafka outage</dt><dd>0.12 s <span>2PC</span></dd><dd class="vs">7.92 s <span>Saga</span></dd></div>
+          <div><dt>Throughput</dt><dd>3.05/s <span>2PC</span></dd><dd class="vs">3.14/s <span>Saga</span></dd></div>
+          <div><dt>Invariant violations</dt><dd>0 <span>both</span></dd><dd class="vs">48 of 48 <span>trials valid</span></dd></div>
+        </dl>
+      </section>
+
+      <section class="block" aria-labelledby="inside-heading">
+        <div class="block-head">
+          <h2 id="inside-heading">Built for failure</h2>
+        </div>
         <ul class="features">
-          <li>Idempotent APIs and duplicate-safe Kafka consumers (transactional inbox and outbox)</li>
-          <li>Retries with timeouts and dead-letter topics</li>
-          <li>Optimistic concurrency for balances and inventory</li>
-          <li>Coordinator leader election on etcd, with fencing tokens</li>
-          <li>Cross-service correctness checks after every experiment</li>
-          <li>Structured logs, Prometheus metrics, Grafana and OpenTelemetry traces</li>
+          <li><strong>Exactly once effects</strong><span>Idempotent APIs and duplicate-safe Kafka consumers with a transactional inbox and outbox.</span></li>
+          <li><strong>Retries that end</strong><span>Timeouts, bounded retries and dead-letter topics.</span></li>
+          <li><strong>No lost updates</strong><span>Optimistic concurrency for balances and inventory.</span></li>
+          <li><strong>One leader at a time</strong><span>Coordinator election on etcd, with fencing tokens that reject a stale leader.</span></li>
+          <li><strong>Checked correctness</strong><span>Cross-service invariant checks after every experiment.</span></li>
+          <li><strong>Observable</strong><span>Structured logs, Prometheus metrics, Grafana and OpenTelemetry traces.</span></li>
         </ul>
       </section>
 
-      <section aria-labelledby="demo-heading">
-        <h2 id="demo-heading">The guest demo</h2>
-        <p>
-          You get a private guest wallet with 1,000 points for one hour. Redeem a reward
-          with either protocol and watch each step of the transaction, from request to
-          final outcome. Your guest data is visible only to you.
-        </p>
-        <p><a class="button" href="/demo">Start the demo</a></p>
+      <section class="cta" aria-labelledby="demo-heading">
+        <div>
+          <h2 id="demo-heading">The guest demo</h2>
+          <p>
+            You get a private guest wallet with 1,000 points for one hour. Redeem a reward
+            with either protocol and watch each step of the transaction, from request to
+            final outcome. Your guest data is visible only to you.
+          </p>
+        </div>
+        <p><a class="button large" href="/demo">Start the demo</a></p>
       </section>
     </main>
 
-    <footer class="muted">
-      <a href="https://github.com/sonalilonkar1/LedgerMesh">Source on GitHub</a>
+    <footer class="footer">
+      <div class="footer-inner">
+        <span><span class="brand-mark" aria-hidden="true"></span> LedgerMesh</span>
+        <span class="muted">CMPE 273 distributed systems project</span>
+        <a href="https://github.com/sonalilonkar1/LedgerMesh">Source on GitHub</a>
+      </div>
     </footer>
   </body>
 </html>
