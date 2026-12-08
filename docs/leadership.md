@@ -56,6 +56,32 @@ The leadership gauges register in LM-034's shared Prometheus registry and are
 served alongside application metrics by the Coordinator's existing `/metrics`
 route.
 
+## Step-down (LM-058)
+
+Two routes let something outside the Coordinator see and change who leads:
+
+| Route | What |
+|---|---|
+| `GET /leadership` | `200` with `{"leader": true, "fencing_token": ...}` on the leader, `503` on a follower or with leadership disabled. A load balancer can use it as a health check to send traffic only to the leader |
+| `POST /internal/v1/leadership/step-down` | body `{"hold_seconds": 1..60}`. The leader revokes its etcd lease and does not try to win the election again for that long, so another Coordinator takes over. A follower answers `409`. Outside `local` and `test` it needs the `X-LedgerMesh-Operator-Token` header to match `LEDGERMESH_OPERATOR_TOKEN`, like every `/internal` route; otherwise it returns 404 |
+
+After the hold the old leader rejoins as a follower. The new leader's fencing
+token is its own key's `create_revision`, so it is always larger, and the
+Wallet rejects a request carrying the old token with `409` before it looks up
+the transaction. The failure scenario lab's failover run uses this route
+([web interface](web.md#failure-scenario-lab-lm-058)).
+
+## Staging
+
+Staging (LM-058) runs a single etcd node with its data on the persistent disk
+and two Coordinators, `coordinator` and `coordinator-b`, with leadership on. Caddy
+routes Coordinator traffic to whichever one answers `GET /leadership` with 200.
+The Coordinator's Saga worker runs inside the leader's API process, so there is
+no separate Saga container. One etcd node gives real failover between the two
+Coordinators but no etcd quorum tolerance, and the etcd data must be kept: a
+fresh etcd restarts the revision count, so its tokens would be smaller than the
+Wallet's high-water mark. See [staging §1](deployment/staging.md#1-architecture).
+
 ## LM-040 minority-partition test
 
 Run the end-to-end partition test against the local Compose stack (it starts
