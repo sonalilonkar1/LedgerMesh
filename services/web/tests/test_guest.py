@@ -401,6 +401,64 @@ def test_test_rewards_are_not_listed(services):
     assert [r["reward_id"] for r in listed] == [r["reward_id"] for r in REWARDS]
 
 
+SOLD_OUT_DEMO = {
+    **REWARDS[0],
+    "reward_id": "demo-hoodie",
+    "name": "Limited edition hoodie",
+    "total_inventory": 0,
+    "available_inventory": 0,
+}
+
+
+def test_the_sold_out_demo_reward_is_listed_and_other_sold_out_rewards_are_not(services):
+    sold_out_other = {**SOLD_OUT_DEMO, "reward_id": "reward-gone", "name": "Gone"}
+    sold_out_smoke = {**SOLD_OUT_DEMO, "reward_id": "smoke-gh1a1-sold-out"}
+    services.handlers["catalog"] = lambda request: httpx.Response(
+        200, json=[*REWARDS, SOLD_OUT_DEMO, sold_out_other, sold_out_smoke]
+    )
+
+    listed = new_client().get("/api/rewards").json()
+
+    assert [r["reward_id"] for r in listed] == ["reward-coffee", "demo-hoodie"]
+    assert listed[1]["available_inventory"] == 0
+    # Catalog hides sold out rewards unless asked; the web app asks.
+    assert services.requests[-1].url.params["available_only"] == "false"
+
+
+@pytest.mark.parametrize(
+    ("mode", "final"), [("two_phase_commit", "ABORTED"), ("saga", "COMPENSATED")]
+)
+def test_a_guest_can_redeem_the_sold_out_reward_and_see_it_fail(services, mode, final):
+    """The web app never blocks a sold out reward: the protocol decides, and fails."""
+    services.handlers["catalog"] = lambda request: httpx.Response(200, json=[SOLD_OUT_DEMO])
+    sent = []
+    base = services._coordinator
+
+    def coordinator(request: httpx.Request) -> httpx.Response:
+        if request.method == "POST":
+            sent.append(httpx.Response(200, content=request.content).json())
+            return base(request)
+        response = base(request)
+        if request.url.path.endswith("/transitions"):
+            return response
+        return httpx.Response(200, json={**response.json(), "status": final})
+
+    services.handlers["coordinator"] = coordinator
+    client = new_client()
+    start(client)
+
+    created = client.post(
+        "/api/demo/redemptions",
+        json={"reward_id": "demo-hoodie", "quantity": 1, "coordination_mode": mode},
+        headers={"Idempotency-Key": str(uuid4())},
+    )
+
+    assert created.status_code == 202
+    assert sent[0]["reward_id"] == "demo-hoodie" and sent[0]["coordination_mode"] == mode
+    view = client.get(f"/api/demo/redemptions/{created.json()['transaction_id']}").json()
+    assert view["redemption"]["status"] == final
+
+
 def test_redemptions_are_rate_limited_per_session():
     limiter = RateLimiter(2, clock=Clock())
 
@@ -464,6 +522,20 @@ def test_the_demo_page_and_its_scripts_are_served(services):
     assert 'id="rewards"' in page.text and 'value="saga"' in page.text
     for asset in ("demo.js", "ui.js", "polling.js", "styles.css"):
         assert client.get(f"/static/{asset}").status_code == 200, asset
+
+
+def test_the_demo_page_offers_a_failure_to_try(services):
+    client = new_client()
+
+    page = client.get("/demo").text
+    script = client.get("/static/demo.js").text
+    styles = client.get("/static/styles.css").text
+
+    assert 'id="failure-hint"' in page and "sold out item" in page
+    assert '"Sold out"' in script
+    # Failure steps are red and compensation steps are the Saga's copper.
+    assert ".timeline li.failure strong { color: var(--bad); }" in styles
+    assert ".timeline li.compensation strong { color: var(--saga); }" in styles
 
 
 def test_the_lm011_console_is_still_served(services):

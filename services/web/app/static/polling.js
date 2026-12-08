@@ -28,6 +28,17 @@ export function outcome(status) {
   return "pending";
 }
 
+// Timeline steps: a failure is red, a Saga's compensation (the refund) is
+// copper, so a failed redemption reads as "what broke, then what was undone".
+export const FAILURE_STEPS = new Set(["ABORT_DECIDED", "ABORTED", "FAILED"]);
+export const COMPENSATION_STEPS = new Set(["COMPENSATING", "COMPENSATED"]);
+
+export function stepKind(status) {
+  if (COMPENSATION_STEPS.has(status)) return "compensation";
+  if (FAILURE_STEPS.has(status)) return "failure";
+  return outcome(status);
+}
+
 /**
  * Decide what to do after one poll.
  *

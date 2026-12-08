@@ -36,6 +36,10 @@ COOKIE = "ledgermesh_guest"
 GUEST_POINTS = 1_000
 # The status timeline of a 2PC redemption that commits (two_phase_commit.py).
 TWO_PHASE_COMMIT_TRAIL = ["REQUESTED", "PREPARING", "COMMIT_DECIDED", "COMMITTED"]
+# ... and one that aborts because Catalog votes NO.
+TWO_PHASE_COMMIT_ABORT_TRAIL = ["REQUESTED", "PREPARING", "ABORT_DECIDED", "ABORTED"]
+# Always sold out (infra/staging/demo_rewards.py): the demo's failure case.
+SOLD_OUT_REWARD = "demo-hoodie"
 
 
 class Guest:
@@ -134,6 +138,33 @@ def test_the_demo_lists_its_own_rewards_and_no_test_rewards(client: httpx.Client
         assert reward_id in listed, f"{reward_id} is missing from the demo"
         assert listed[reward_id]["available_inventory"] > 0, f"{reward_id} is sold out"
     assert not [r for r in listed if r.startswith("smoke-")], "test rewards are listed"
+    # The demo's failure case is listed even though it is sold out.
+    assert SOLD_OUT_REWARD in listed, f"{SOLD_OUT_REWARD} is missing from the demo"
+    assert listed[SOLD_OUT_REWARD]["available_inventory"] == 0, f"{SOLD_OUT_REWARD} has stock"
+
+
+def test_a_guest_sees_2pc_abort_and_a_saga_refund_on_the_sold_out_reward(guests):
+    # demo-hoodie is never restocked (demo_rewards.py), so every guest shares it
+    # safely and no run fixture is needed.
+    guest = guests()
+    guest.start()
+
+    expected = {
+        "two_phase_commit": ("ABORTED", TWO_PHASE_COMMIT_ABORT_TRAIL),
+        "saga": ("COMPENSATED", SAGA_AUDIT_TRAILS["COMPENSATED"]),
+    }
+    for mode, (final, trail) in expected.items():
+        scenario = f"guest-demo-sold-out-{mode}"
+        created = guest.redeem(scenario, SOLD_OUT_REWARD, mode)
+        body = guest.wait_until_final(scenario, created["transaction_id"])
+        redemption = body["redemption"]
+        assert redemption["status"] == final, f"{scenario}: {redemption['status']}"
+        assert [step["to_status"] for step in body["timeline"]] == trail, scenario
+
+    # 2PC never took the points; the Saga took them and gave them back.
+    current = guest.http.get("/api/guest-sessions/current")
+    assert current.status_code == 200, f"current session: HTTP {current.status_code}"
+    assert current.json()["wallet"]["available_points"] == GUEST_POINTS
 
 
 def test_a_guest_redeems_with_a_saga_and_with_2pc(fixtures_ready: Settings, guests):

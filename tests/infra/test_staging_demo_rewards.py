@@ -84,6 +84,7 @@ def test_demo_rewards_are_affordable_and_clearly_named():
         "demo-movie",
         "demo-book",
         "demo-earbuds",
+        "demo-hoodie",
     }
     for reward in demo.REWARDS:
         assert re.fullmatch(r"demo-[a-z]+", reward.reward_id)
@@ -100,8 +101,26 @@ def test_creates_the_demo_rewards_once_and_touches_nothing_else(catalog):
     stored = rows(catalog)
     assert stored.pop(OTHER["reward_id"]).items() >= OTHER.items()
     assert set(stored) == {r.reward_id for r in demo.REWARDS}
+    hoodie = stored.pop("demo-hoodie")
+    assert hoodie["total_inventory"] == hoodie["available_inventory"] == 0
+    assert hoodie["name"] == "Limited edition hoodie"
     for reward in stored.values():
         assert reward["total_inventory"] == reward["available_inventory"] == demo.STOCK
+
+
+def test_exactly_one_demo_reward_is_sold_out():
+    # The guest demo's failure case: 2PC aborts and a Saga is compensated.
+    assert [r.reward_id for r in demo.REWARDS if r.sold_out] == ["demo-hoodie"]
+
+
+def test_the_sold_out_reward_is_never_restocked(catalog):
+    demo.ensure(catalog)
+    before = rows(catalog)["demo-hoodie"]
+
+    for _ in range(3):
+        assert demo.ensure(catalog) == {"created": [], "restocked": []}
+
+    assert rows(catalog)["demo-hoodie"] == before
 
 
 def test_restocks_only_low_rewards_and_keeps_reserved_units(catalog):
