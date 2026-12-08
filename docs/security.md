@@ -113,6 +113,31 @@ curl -H "X-LedgerMesh-Operator-Token: $LEDGERMESH_OPERATOR_TOKEN" \
 The token opens all internal routes and the docs. It is meant for an operator behind the
 gateway, not for clients: the gateway should not forward the header from the internet.
 
+## Passwordless sign-in on staging (LM-052)
+
+Staging hosts the email sign-in of the Identity Service
+([authentication.md](authentication.md)) behind the web app. The demo steps are in
+[runbooks/signin-demo.md](runbooks/signin-demo.md).
+
+| Control | Where | Behaviour |
+|---|---|---|
+| Identity is never public | `infra/staging/Caddyfile` | Caddy forwards only `GET /signin`, `GET /auth/verify`, `GET /static/signin.js`, `POST /api/auth/{login-requests,verify,logout}` and `GET /api/me`, all to the web app. Every `/v1/auth/*`, `/v1/me`, `/v1/sessions/introspect` and `/v1/operator/*` path is the gateway's empty 404 |
+| No real email | `infra/staging/compose.yaml` | Identity's only SMTP server is the `mailpit` container on the internal networks, which have no egress. There is no provider credential to leak and no message can reach a real mailbox |
+| Plain SMTP only for the demo inbox | `services/identity/app/settings.py` | Outside local/test Identity still refuses SMTP without TLS, unless `IDENTITY_SMTP_DEMO_INBOX=true`, which it accepts only with `LEDGERMESH_ENV=staging` (tested in `services/identity/tests/test_cookies.py`) |
+| Demo inbox behind credentials | Caddyfile `/inbox/*` | Mailpit's UI and API (`MP_WEBROOT=/inbox/`) are reached only through Caddy `basic_auth`, with the same viewer credential as Grafana. Without it every `/inbox/` path is `401` (`tests/hosted/test_signin.py`). Mailpit publishes no port |
+| Token never sent to a server | `services/web/app/static/signin.js` | The link is `https://<site>/auth/verify#token=…`. The fragment stays in the browser; the page strips it from the address bar and posts it only when the person presses the button, so a mail scanner opening the link does not use it. `/signin` and `/auth/verify` answer with `Referrer-Policy: no-referrer` and `Cache-Control: no-store` |
+| First-party session cookie | `services/web/app/main.py` | The web app copies Identity's session id into its own `lm_session` cookie: `HttpOnly`, `SameSite=Lax`, `Path=/`, and `Secure` because staging sets `WEB_COOKIE_SECURE=true`. Its shared HTTP client to Identity has a cookie jar that accepts nothing, so one visitor's session can never be sent for another |
+| Login CSRF | same | The auth `POST`s accept only `application/json` (`415` otherwise), which a cross-site form cannot send, and no CORS is configured |
+| Enumeration | Identity, passed through unchanged | Every valid login request gets the same `202` and message; the web app adds nothing that differs by address |
+| Rate limits use the real client | `compose.yaml` | Caddy sets `X-Forwarded-For`; the web app (trusting only Caddy) forwards the client address to Identity, which trusts it from the private networks only (`--forwarded-allow-ips`) |
+| Identity down does not break the guest demo | `services/web/tests/test_signin.py` | The web app does not wait for Identity at startup. Auth routes answer a clean `503 Sign-in is unavailable` and the guest demo keeps working |
+| Own database and password | `identity-db`, `ledgermesh-staging-identity-db-password` | Like the other services: its own PostgreSQL instance and a Secret Manager password the deploy identity cannot read (`check-deploy-access.sh`) |
+
+Known limits: staging configures no operator addresses; Mailpit keeps messages in
+memory, so anyone with the viewer credential can read every link sent in the last
+200 messages until it is used or expires (15 minutes). That is acceptable for a demo
+inbox and is the reason the inbox is not public.
+
 ## Unsafe defaults removed
 
 - **Database password.** Every `database_url()` used to fall back to `ledgermesh_dev` in
