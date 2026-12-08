@@ -488,3 +488,40 @@ table.data th { background: var(--bg-subtle); }
 .timeline li.success strong { color: var(--brand); }
 #progress { border-top: 3px solid var(--brand); }
 .txid { background: var(--bg-subtle); }
+
+/* Failure scenario lab (LM-058) */
+.access-form { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; margin: 0; }
+.access-form label { font-weight: 500; font-size: 14px; }
+.access-form input {
+  height: 34px; padding: 0 10px; border: 1px solid var(--line-strong); border-radius: 6px;
+  background: var(--surface); color: var(--ink); font: inherit; width: 220px;
+}
+.access-form .muted { font-size: 13px; }
+.access-ok { margin: 0; color: var(--ok); font-size: 14px; }
+.lab-cols { margin-top: 20px; }
+.scenarios { list-style: none; margin: 0; padding: 0; display: grid; gap: 12px; }
+.scenario { border: 1px solid var(--line); border-radius: var(--radius); padding: 14px 16px; }
+.scenario-head { display: flex; justify-content: space-between; align-items: baseline; gap: 10px; margin-bottom: 6px; }
+.scenario-head h3 { margin: 0; font-size: 15px; color: var(--ink); }
+.scenario-head span { font-size: 13px; }
+.scenario p { font-size: 13.5px; margin: 0 0 6px; }
+.scenario strong { font-weight: 600; }
+.scenario-foot { display: flex; justify-content: space-between; align-items: center; gap: 10px; margin-top: 10px; font-size: 13px; }
+.run-meta { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px 16px; margin: 12px 0; }
+.run-meta dt, .run-fault dt { font-size: 12px; color: var(--muted); }
+.run-meta dd, .run-fault dd { margin: 0; font-size: 13.5px; font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
+.run-fault { display: grid; gap: 8px; margin: 0 0 8px; }
+.run-summary { font-size: 14px; color: var(--ink); padding: 10px 12px; border: 1px solid var(--line); border-radius: 6px; background: var(--bg-subtle); }
+.checks { list-style: none; margin: 0 0 8px; padding: 0; display: grid; gap: 6px; }
+.checks li { display: grid; gap: 2px; font-size: 13.5px; }
+.checks li.success strong { color: var(--ok); }
+.checks li.failure strong { color: var(--bad); }
+.checks li span { font-size: 12.5px; overflow-wrap: anywhere; }
+.inv-detail { display: flex; flex-wrap: wrap; gap: 4px 12px; font: 12px var(--mono); margin: 0 0 4px; }
+.inv-detail .bad { color: var(--bad); }
+.small { font-size: 12.5px; }
+.steps li { padding-bottom: 10px; }
+.steps strong { font: 400 13px/1.5 var(--font); }
+.lab-tx td { font-size: 13px; }
+.recent { list-style: none; margin: 0; padding: 0; display: grid; gap: 8px; font-size: 13.5px; }
+.recent li { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }

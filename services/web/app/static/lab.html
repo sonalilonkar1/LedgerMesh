@@ -1,0 +1,133 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>LedgerMesh failure scenarios</title>
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+    <link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500&family=IBM+Plex+Sans:wght@400;500;600;700&display=swap" rel="stylesheet" />
+    <link rel="stylesheet" href="/static/styles.css" />
+  </head>
+  <body class="app">
+    <nav class="topbar" aria-label="Main">
+      <div class="topbar-inner">
+        <a class="brand" href="/" aria-label="LedgerMesh home">
+          <svg class="logo" viewBox="0 0 24 24" aria-hidden="true"><rect width="24" height="24" rx="6" fill="currentColor"/><path d="M7 7H17V17H7Z M7 7L17 17" fill="none" stroke="#fff" stroke-width="1.5" opacity=".75"/><g fill="#fff"><circle cx="7" cy="7" r="2.3"/><circle cx="17" cy="7" r="2.3"/><circle cx="17" cy="17" r="2.3"/><circle cx="7" cy="17" r="2.3"/></g></svg>
+          LedgerMesh
+        </a>
+        <div class="topnav">
+          <a href="/#how">How it works</a>
+          <a href="/#compare">Protocols</a>
+          <a href="/demo">Guest demo</a>
+          <a href="https://github.com/sonalilonkar1/LedgerMesh">GitHub</a>
+        </div>
+        <span class="env-tag">Failure lab</span>
+      </div>
+    </nav>
+
+        <div class="head-band">
+    <header class="page-head">
+      <div>
+        <p class="breadcrumb"><a href="/">LedgerMesh</a> / Failure scenarios</p>
+        <h1>Failure scenarios</h1>
+        <p class="subtitle">Inject a real fault into the running system and watch how 2PC and the Saga keep the data correct.</p>
+      </div>
+    </header>
+    </div>
+
+    <main class="workspace">
+      <div id="error" class="error" role="alert" hidden></div>
+
+      <div id="lab" hidden>
+        <section id="access" class="panel" aria-labelledby="access-heading">
+          <h2 id="access-heading" class="visually-hidden">Lab access</h2>
+          <form id="access-locked" class="access-form" hidden>
+            <label for="code">Lab access code</label>
+            <input id="code" name="code" type="password" autocomplete="off" required maxlength="256" />
+            <button type="submit">Unlock</button>
+            <span class="muted">Anyone can watch runs. Starting one needs the code.</span>
+          </form>
+          <p id="access-unlocked" class="access-ok" hidden>
+            Unlocked: you can start scenarios. <button id="lock" type="button" class="link">Lock</button>
+          </p>
+          <p id="access-disabled" class="muted" hidden>Starting scenarios is switched off on this site. You can still watch past runs.</p>
+        </section>
+
+        <div class="cols lab-cols">
+          <div class="col-main">
+            <section class="panel" aria-labelledby="scenarios-heading">
+              <div class="panel-head">
+                <h2 id="scenarios-heading">Scenarios</h2>
+                <p class="muted">Fixed faults with fixed limits. One run at a time on the whole site.</p>
+              </div>
+              <p id="busy" class="notice" hidden>A scenario is running. New runs can start when it ends.</p>
+              <ul id="scenarios" class="scenarios"></ul>
+            </section>
+
+            <section id="run-transactions-panel" class="panel flush" aria-labelledby="tx-heading" hidden>
+              <div class="panel-head">
+                <h2 id="tx-heading">Transactions in this run</h2>
+                <p class="muted">Every redemption the run created, with its trace.</p>
+              </div>
+              <div class="table-scroll">
+                <table class="data lab-tx">
+                  <thead>
+                    <tr><th>Role</th><th>Transaction</th><th>Status</th><th>Coordinator</th><th>Correlation</th><th>Trace</th></tr>
+                  </thead>
+                  <tbody id="run-transactions"></tbody>
+                </table>
+              </div>
+            </section>
+          </div>
+
+          <aside class="col-side">
+            <section id="run-empty" class="panel">
+              <h2>Run</h2>
+              <p class="muted">Start a scenario, or pick a recent run, to follow it here.</p>
+            </section>
+
+            <section id="run" class="panel" aria-labelledby="run-title" aria-live="polite" hidden>
+              <div class="panel-head">
+                <h2 id="run-title"></h2>
+                <span id="run-state"></span>
+              </div>
+              <p class="txid"><span class="muted">Run</span> <code id="run-id"></code></p>
+              <dl class="run-meta">
+                <div><dt>Mode</dt><dd id="run-mode"></dd></div>
+                <div><dt>Started</dt><dd id="run-started"></dd></div>
+                <div><dt>Elapsed</dt><dd id="run-elapsed"></dd></div>
+                <div><dt>Phase</dt><dd id="run-phase"></dd></div>
+              </dl>
+              <p id="run-summary" class="run-summary" hidden></p>
+              <p id="run-notice" class="notice" role="status" hidden></p>
+
+              <h3>Injected fault</h3>
+              <dl id="run-fault" class="run-fault"></dl>
+              <p id="run-fault-empty" class="muted">Not injected yet.</p>
+
+              <h3>Checks</h3>
+              <ul id="run-checks" class="checks"></ul>
+              <p id="run-checks-empty" class="muted">Checks appear when the run settles.</p>
+
+              <h3>Invariants</h3>
+              <p id="run-invariants"></p>
+              <p id="run-invariants-detail" class="inv-detail"></p>
+              <p id="run-invariants-time" class="muted small"></p>
+
+              <h3>Steps</h3>
+              <ol id="run-steps" class="timeline steps"></ol>
+            </section>
+
+            <section id="recent-panel" class="panel" aria-labelledby="recent-heading" hidden>
+              <h2 id="recent-heading">Recent runs</h2>
+              <ul id="recent" class="recent"></ul>
+            </section>
+          </aside>
+        </div>
+      </div>
+    </main>
+
+    <script type="module" src="/static/lab.js"></script>
+  </body>
+</html>
