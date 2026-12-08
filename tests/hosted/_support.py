@@ -18,6 +18,10 @@ the environment, so it never picks an environment by itself:
                                          accept connections, or "none"
     LEDGERMESH_HOSTED_ARTIFACTS          where diagnostics.json goes
                                          (default artifacts/hosted-smoke)
+    LEDGERMESH_HOSTED_VIEWER_PASSWORD    the viewer login for /grafana/ and /jaeger/
+                                         (user `viewer`); optional: without it
+                                         only the 401 checks run. Never written
+                                         to diagnostics.
 """
 
 from __future__ import annotations
@@ -41,8 +45,31 @@ RUN_ID_PATTERN = re.compile(r"^[a-z0-9]{6,40}$")
 BASE_URL_PATTERN = re.compile(r"^https://[A-Za-z0-9.-]+(:[0-9]{1,5})?/?$")
 
 # Host ports that must stay closed: SSH (IAP only), Caddy admin, the four APIs,
-# PostgreSQL and every Kafka listener (infra/staging/compose.yaml, provision.sh).
-DEFAULT_CLOSED_PORTS = (22, 2019, 5432, 8000, 8001, 8002, 8003, 9092, 19092, 29092, 29093)
+# PostgreSQL, every Kafka listener, Prometheus, Alertmanager, and Grafana and
+# Jaeger (served only through Caddy, behind the viewer login), including
+# Jaeger's OTLP and admin ports (infra/staging/compose.yaml, provision.sh).
+DEFAULT_CLOSED_PORTS = (
+    22,
+    2019,
+    3000,
+    4317,
+    4318,
+    5432,
+    8000,
+    8001,
+    8002,
+    8003,
+    9090,
+    9092,
+    9093,
+    14269,
+    16686,
+    19092,
+    29092,
+    29093,
+)
+# The one viewer login Caddy accepts for /grafana/ and /jaeger/.
+VIEWER_USER = "viewer"
 
 # Must match infra/staging/fixtures.py (tests/infra/test_staging_fixtures.py
 # checks it): wallet name -> points, reward name -> (point_cost, inventory).
@@ -124,6 +151,8 @@ class Settings:
     wait_seconds: float
     closed_ports: tuple[int, ...]
     artifacts: Path
+    # Optional viewer password (LEDGERMESH_HOSTED_VIEWER_PASSWORD); kept out of repr.
+    viewer_password: str | None = field(default=None, repr=False)
     # A token for identifiers that need no fixtures (idempotency keys, probes).
     token: str = field(default_factory=lambda: uuid.uuid4().hex[:12])
 
@@ -181,6 +210,7 @@ def load_settings(environ: dict[str, str] | None = None) -> Settings | None:
         wait_seconds=min(wait, timeout),
         closed_ports=_ports(env.get("LEDGERMESH_HOSTED_CLOSED_PORTS")),
         artifacts=Path(env.get("LEDGERMESH_HOSTED_ARTIFACTS", "") or "artifacts/hosted-smoke"),
+        viewer_password=env.get("LEDGERMESH_HOSTED_VIEWER_PASSWORD", "") or None,
     )
 
 

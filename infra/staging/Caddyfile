@@ -10,6 +10,9 @@
 #   LEDGERMESH_SITE_ADDRESS  <ip-with-dashes>.sslip.io on the VM, localhost locally
 #   LEDGERMESH_TLS           the ACME account email on the VM (automatic
 #                            certificates), `internal` locally (Caddy's local CA)
+#   LEDGERMESH_VIEWER_PASSWORD_HASH
+#                            bcrypt hash of the viewer password for /grafana/
+#                            and /jaeger/ (secret ledgermesh-staging-viewer-password-hash)
 #
 # Public contract (see docs/deployment/staging.md):
 #   GET  /health                                         -> coordinator /health
@@ -25,6 +28,8 @@
 #   GET  /api/demo/redemptions/{transaction_id}          -> web (guest demo API)
 #   GET  /lab and its assets, GET /api/lab, POST|DELETE /api/lab/access,
 #   POST|GET /api/lab/runs, GET /api/lab/runs/{run_id}   -> web (failure lab, LM-058)
+#   ANY  /grafana, /grafana/*   -> grafana (viewer login required, else 401)
+#   ANY  /jaeger, /jaeger/*     -> jaeger  (viewer login required, else 401)
 #
 # Coordinator routes go to whichever of the two Coordinators is the etcd
 # leader (LM-058): /leadership answers 200 only on the leader, so the other
@@ -51,6 +56,14 @@
 		health_status 200
 		health_interval 2s
 		health_timeout 2s
+	}
+}
+
+# The one viewer login for the observability UIs. Only a bcrypt hash is here;
+# the password itself is never on the VM.
+(viewer_login) {
+	basic_auth {
+		viewer {$LEDGERMESH_VIEWER_PASSWORD_HASH}
 	}
 }
 
@@ -282,6 +295,42 @@
 	}
 	handle @lab_run {
 		reverse_proxy web:8080
+	}
+
+	# ---- Observability UIs, behind the viewer login ---------------------------
+	# Grafana (dashboards, Explore) and Jaeger (traces), read-only for the
+	# viewer. `route` keeps the order as written, so the login is checked
+	# before anything else, the bare-path redirect included. Both upstreams
+	# serve under their prefix, so the path is passed unchanged. The
+	# Authorization header never reaches them; Grafana trusts only the user
+	# Caddy authenticated (auth.proxy, Viewer role), set here so a client
+	# cannot supply its own.
+
+	@grafana {
+		path /grafana /grafana/*
+	}
+	handle @grafana {
+		route {
+			import viewer_login
+			redir /grafana /grafana/ 308
+			reverse_proxy grafana:3000 {
+				header_up -Authorization
+				header_up X-WEBAUTH-USER {http.auth.user.id}
+			}
+		}
+	}
+
+	@jaeger {
+		path /jaeger /jaeger/*
+	}
+	handle @jaeger {
+		route {
+			import viewer_login
+			redir /jaeger /jaeger/ 308
+			reverse_proxy jaeger:16686 {
+				header_up -Authorization
+			}
+		}
 	}
 
 	# ---- Everything else ----------------------------------------------------

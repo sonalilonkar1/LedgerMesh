@@ -240,18 +240,28 @@ def wallet(user_id: UserId, services: Services) -> Any:
 # Hosted smoke test rewards (tests/hosted, infra/staging/fixtures.py) and the
 # failure lab's rewards (LM-058) are real Catalog rows, but not for visitors.
 TEST_REWARD_PREFIX = ("smoke-", "lab-")
+# Guest demo rewards (infra/staging/demo_rewards.py) stay listed when sold out:
+# the sold out one is how a visitor watches 2PC abort and a Saga compensate.
+DEMO_REWARD_PREFIX = "demo-"
+
+
+def _listed(reward: Any) -> bool:
+    if not isinstance(reward, dict):
+        return False
+    reward_id = str(reward.get("reward_id", ""))
+    if reward_id.startswith(TEST_REWARD_PREFIX):
+        return False
+    in_stock = (reward.get("available_inventory") or 0) > 0
+    return in_stock or reward_id.startswith(DEMO_REWARD_PREFIX)
 
 
 @app.get("/api/rewards")
 def rewards(services: Services) -> Any:
-    listed = services.catalog.call("GET", "/v1/rewards")
+    # Catalog lists only rewards in stock by default; the filter above decides here.
+    listed = services.catalog.call("GET", "/v1/rewards", params={"available_only": "false"})
     if not isinstance(listed, list):
         return listed
-    return [
-        reward
-        for reward in listed
-        if not str(reward.get("reward_id", "")).startswith(TEST_REWARD_PREFIX)
-    ]
+    return [reward for reward in listed if _listed(reward)]
 
 
 @app.post("/api/redemptions", status_code=202)

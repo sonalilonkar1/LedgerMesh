@@ -54,6 +54,13 @@ Traces are in Jaeger at http://localhost:16686 ([tracing](../tracing.md)).
 `make metrics-open` prints the Grafana and Prometheus links
 ([metrics](../metrics.md)).
 
+On staging, Grafana is at https://34-83-5-88.sslip.io/grafana/ and Jaeger at
+https://34-83-5-88.sslip.io/jaeger/. Both ask for the viewer login (user
+`viewer`; ask the team for the password). Grafana opens read-only as a
+Viewer, with traces under Explore, datasource Jaeger. The login is a bcrypt
+hash in the Secret Manager secret `ledgermesh-staging-viewer-password-hash`;
+create or rotate it as in [staging §18](../deployment/staging.md#18-grafana-and-jaeger).
+
 ## Local stack does not start
 
 | Symptom | Cause and fix |
@@ -233,6 +240,7 @@ Everything for staging is in [deployment/staging.md](../deployment/staging.md):
 | Snapshots, logical backup, data reset | [§8](../deployment/staging.md#8-backup-and-reset) |
 | VM or disk lost | [§9](../deployment/staging.md#9-disaster-recovery) |
 | Rotate a database password | [§10](../deployment/staging.md#10-secrets-and-rotation) |
+| Open Grafana or Jaeger, or rotate their viewer login | [§18](../deployment/staging.md#18-grafana-and-jaeger) |
 | Stop the VM to save cost, then start it again | [§6](../deployment/staging.md#6-stop-start-and-cost) |
 | An alert email arrived | [alerts.md](alerts.md) |
 

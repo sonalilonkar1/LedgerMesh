@@ -48,6 +48,8 @@ WORKERS = {
 # Monitoring and alerting (LM-053).
 EXPORTERS = {"ops-exporter", "invariant-exporter"}
 MONITORING = {"prometheus", "alertmanager"}
+# Tracing and dashboards: the local stack's Jaeger and Grafana (LM-033/LM-034).
+OBSERVABILITY = {"jaeger", "grafana"}
 
 
 # Failure scenario lab (LM-058): leader election and the lab service.
@@ -65,6 +67,7 @@ def test_stack_has_exactly_the_expected_services():
         *WORKERS,
         *EXPORTERS,
         *MONITORING,
+        *OBSERVABILITY,
     }
 
 
@@ -397,3 +400,108 @@ def test_web_app_runs_from_a_published_image_in_staging_mode():
     assert "DATABASE_URL" not in env and "KAFKA_BOOTSTRAP_SERVERS" not in env
     assert set(web["depends_on"]) == {"coordinator", "wallet", "catalog"}
     assert "web" in SERVICES["caddy"]["depends_on"]
+
+
+# ---- tracing and dashboards: Jaeger and Grafana behind the viewer login ------------------
+
+# 16 GB VM (e2-standard-4): the limits together must leave room for the OS,
+# Docker and the page cache.
+VM_MEMORY_BUDGET_GIB = 13
+
+
+def gib(memory: str) -> float:
+    number, unit = float(memory[:-1]), memory[-1]
+    return number / 1024 if unit == "m" else number
+
+
+def test_observability_reuses_the_local_images_and_publishes_nothing():
+    for name in OBSERVABILITY:
+        service = SERVICES[name]
+        assert service["image"] == LOCAL["services"][name]["image"], name
+        assert re.search(r":\d+\.\d+\.\d+$", service["image"]), name
+        assert "ports" not in service and "expose" not in service, name
+        # backend: spans in, Prometheus reads. proxy: Caddy. Never edge (egress).
+        assert set(service["networks"]) == {"backend", "proxy"}, name
+
+
+def test_observability_memory_is_bounded_and_the_vm_keeps_headroom():
+    assert gib(SERVICES["jaeger"]["deploy"]["resources"]["limits"]["memory"]) <= 1
+    assert gib(SERVICES["grafana"]["deploy"]["resources"]["limits"]["memory"]) <= 0.5
+    total = sum(gib(s["deploy"]["resources"]["limits"]["memory"]) for s in SERVICES.values())
+    assert total <= VM_MEMORY_BUDGET_GIB, f"{total:.2f} GiB of limits on a 16 GB VM"
+
+
+def test_jaeger_keeps_a_bounded_number_of_traces_in_memory_under_jaeger():
+    jaeger = SERVICES["jaeger"]
+    env = jaeger["environment"]
+    assert env["SPAN_STORAGE_TYPE"] == "memory"
+    assert 0 < int(env["MEMORY_MAX_TRACES"]) <= 10_000
+    assert env["COLLECTOR_OTLP_ENABLED"] == "true"
+    assert "--query.base-path=/jaeger" in jaeger["command"]
+    assert "volumes" not in jaeger
+
+
+def test_every_traced_process_exports_to_jaeger_like_the_local_stack():
+    local = LOCAL["services"]["coordinator"]["environment"]["OTEL_EXPORTER_OTLP_ENDPOINT"]
+    assert local == "http://jaeger:4318"
+    for name in (*APIS, *WORKERS):
+        env = SERVICES[name]["environment"]
+        assert env["OTEL_EXPORTER_OTLP_ENDPOINT"] == local, name
+        assert "OTEL_SDK_DISABLED" not in env, name
+        # Jaeger shares a network with each of them.
+        assert "backend" in SERVICES[name]["networks"], name
+
+
+def test_grafana_has_no_way_in_but_the_caddy_login_and_only_as_a_viewer():
+    env = SERVICES["grafana"]["environment"]
+    assert env["GF_AUTH_ANONYMOUS_ENABLED"] == "false"
+    assert env["GF_AUTH_DISABLE_LOGIN_FORM"] == "true"
+    assert env["GF_AUTH_BASIC_ENABLED"] == "false"
+    assert env["GF_SECURITY_DISABLE_INITIAL_ADMIN_CREATION"] == "true"
+    assert env["GF_USERS_ALLOW_SIGN_UP"] == "false"
+    assert env["GF_USERS_ALLOW_ORG_CREATE"] == "false"
+    assert env["GF_AUTH_PROXY_ENABLED"] == "true"
+    assert env["GF_AUTH_PROXY_HEADER_NAME"] == "X-WEBAUTH-USER"
+    assert env["GF_USERS_AUTO_ASSIGN_ORG_ROLE"] == "Viewer"
+    assert not any("ADMIN_PASSWORD" in key or "ADMIN_USER" in key for key in env)
+    assert env["GF_SERVER_SERVE_FROM_SUB_PATH"] == "true"
+    assert env["GF_SERVER_ROOT_URL"].endswith("/grafana/")
+    assert env["GF_SERVER_ROOT_URL"].startswith("https://${LEDGERMESH_SITE_ADDRESS:?")
+
+
+def test_grafana_provisions_the_local_dashboards_and_both_datasources():
+    volumes = SERVICES["grafana"]["volumes"]
+    assert "./monitoring/grafana/provisioning:/etc/grafana/provisioning:ro" in volumes
+    assert "./monitoring/grafana/dashboards:/var/lib/grafana/dashboards:ro" in volumes
+    provisioning = STAGING / "monitoring" / "grafana" / "provisioning"
+    datasources = {
+        source["uid"]: source
+        for path in (provisioning / "datasources").glob("*.yml")
+        for source in yaml.safe_load(path.read_text())["datasources"]
+    }
+    assert datasources["prometheus"]["url"] == "http://prometheus:9090"
+    assert datasources["jaeger"]["type"] == "jaeger"
+    assert datasources["jaeger"]["url"] == "http://jaeger:16686/jaeger"
+    home = SERVICES["grafana"]["environment"]["GF_DASHBOARDS_DEFAULT_HOME_DASHBOARD_PATH"]
+    local_home = LOCAL["services"]["grafana"]["environment"][
+        "GF_DASHBOARDS_DEFAULT_HOME_DASHBOARD_PATH"
+    ]
+    assert home == local_home
+    assert (STAGING / "monitoring/grafana/dashboards" / Path(home).name).is_file()
+
+
+def test_observability_mounts_stay_inside_infra_staging():
+    for name in OBSERVABILITY:
+        for volume in SERVICES[name].get("volumes", []):
+            source = volume.split(":")[0]
+            assert source.startswith("./") and ".." not in source, (name, volume)
+            assert (STAGING / source).exists(), (name, volume)
+
+
+def test_caddy_requires_the_viewer_hash_and_does_not_wait_for_the_dashboards():
+    caddy = SERVICES["caddy"]
+    assert caddy["environment"]["LEDGERMESH_VIEWER_PASSWORD_HASH"].startswith(
+        "${LEDGERMESH_VIEWER_PASSWORD_HASH:?"
+    )
+    # A broken Grafana or Jaeger must not keep the public gateway down.
+    assert not OBSERVABILITY & set(caddy["depends_on"])

@@ -29,6 +29,11 @@
 #   the private network. Alertmanager is the only container besides Caddy with
 #   egress (it must reach the SMTP relay); the VM's DOCKER-USER rule still
 #   rejects its traffic to the metadata server. Nothing here publishes a port.
+# - Observability: Jaeger (traces, in memory) and Grafana (the LM-034
+#   dashboards) run on the private networks. Caddy serves them at /grafana/ and
+#   /jaeger/ behind one viewer login whose bcrypt hash comes from Secret Manager
+#   (LEDGERMESH_VIEWER_PASSWORD_HASH). Every service exports its spans to Jaeger
+#   over OTLP, as in the local stack (docs/tracing.md).
 #
 # Run it through infra/staging/stack.sh, which sets the required variables.
 
@@ -219,6 +224,7 @@ services:
     image: ${LEDGERMESH_COORDINATOR_IMAGE:?LEDGERMESH_COORDINATOR_IMAGE is required}
     environment:
       SERVICE_NAME: coordinator
+      OTEL_EXPORTER_OTLP_ENDPOINT: http://jaeger:4318
       LEDGERMESH_ENV: staging
       RUN_MIGRATIONS: "false"
       DATABASE_URL: postgresql+psycopg://coordinator:${COORDINATOR_DB_PASSWORD:?COORDINATOR_DB_PASSWORD is required}@coordinator-db:5432/coordinator
@@ -252,6 +258,7 @@ services:
     image: ${LEDGERMESH_WALLET_IMAGE:?LEDGERMESH_WALLET_IMAGE is required}
     environment:
       SERVICE_NAME: wallet
+      OTEL_EXPORTER_OTLP_ENDPOINT: http://jaeger:4318
       LEDGERMESH_ENV: staging
       RUN_MIGRATIONS: "false"
       DATABASE_URL: postgresql+psycopg://wallet:${WALLET_DB_PASSWORD:?WALLET_DB_PASSWORD is required}@wallet-db:5432/wallet
@@ -270,6 +277,7 @@ services:
     image: ${LEDGERMESH_CATALOG_IMAGE:?LEDGERMESH_CATALOG_IMAGE is required}
     environment:
       SERVICE_NAME: catalog
+      OTEL_EXPORTER_OTLP_ENDPOINT: http://jaeger:4318
       LEDGERMESH_ENV: staging
       RUN_MIGRATIONS: "false"
       DATABASE_URL: postgresql+psycopg://catalog:${CATALOG_DB_PASSWORD:?CATALOG_DB_PASSWORD is required}@catalog-db:5432/catalog
@@ -288,6 +296,7 @@ services:
     image: ${LEDGERMESH_AUDIT_LEDGER_IMAGE:?LEDGERMESH_AUDIT_LEDGER_IMAGE is required}
     environment:
       SERVICE_NAME: audit-ledger
+      OTEL_EXPORTER_OTLP_ENDPOINT: http://jaeger:4318
       LEDGERMESH_ENV: staging
       RUN_MIGRATIONS: "false"
       DATABASE_URL: postgresql+psycopg://audit_ledger:${AUDIT_LEDGER_DB_PASSWORD:?AUDIT_LEDGER_DB_PASSWORD is required}@audit-ledger-db:5432/audit_ledger
@@ -309,6 +318,7 @@ services:
     command: ["python", "-m", "services.wallet.app.saga_worker"]
     environment:
       SERVICE_NAME: wallet-saga
+      OTEL_EXPORTER_OTLP_ENDPOINT: http://jaeger:4318
       LEDGERMESH_METRICS_HOST: "0.0.0.0"
       LEDGERMESH_ENV: staging
       DATABASE_URL: postgresql+psycopg://wallet:${WALLET_DB_PASSWORD:?WALLET_DB_PASSWORD is required}@wallet-db:5432/wallet
@@ -323,6 +333,7 @@ services:
     command: ["python", "-m", "services.catalog.app.saga_worker"]
     environment:
       SERVICE_NAME: catalog-saga
+      OTEL_EXPORTER_OTLP_ENDPOINT: http://jaeger:4318
       LEDGERMESH_METRICS_HOST: "0.0.0.0"
       LEDGERMESH_ENV: staging
       DATABASE_URL: postgresql+psycopg://catalog:${CATALOG_DB_PASSWORD:?CATALOG_DB_PASSWORD is required}@catalog-db:5432/catalog
@@ -337,6 +348,7 @@ services:
     command: ["python", "-m", "services.audit_ledger.app.event_worker"]
     environment:
       SERVICE_NAME: audit-consumer
+      OTEL_EXPORTER_OTLP_ENDPOINT: http://jaeger:4318
       LEDGERMESH_METRICS_HOST: "0.0.0.0"
       LEDGERMESH_ENV: staging
       DATABASE_URL: postgresql+psycopg://audit_ledger:${AUDIT_LEDGER_DB_PASSWORD:?AUDIT_LEDGER_DB_PASSWORD is required}@audit-ledger-db:5432/audit_ledger
@@ -461,6 +473,101 @@ services:
     # edge: egress to the SMTP relay. backend: Prometheus pushes alerts here.
     networks: [backend, edge]
 
+  # ---- Tracing and dashboards ------------------------------------------------
+  # The local stack's Jaeger and Grafana (LM-033/LM-034), brought to staging.
+  # No host ports: Caddy proxies /jaeger/ and /grafana/ behind the viewer login
+  # (Caddyfile). Both sit on backend (the services and workers export spans to
+  # Jaeger there, Grafana reads Prometheus) and proxy (Caddy reaches them),
+  # and neither network has egress.
+
+  jaeger:
+    image: jaegertracing/all-in-one:1.62.0
+    restart: unless-stopped
+    command:
+      # The UI and query API live under /jaeger, as Caddy serves them.
+      - --query.base-path=/jaeger
+    environment:
+      COLLECTOR_OTLP_ENABLED: "true"
+      SPAN_STORAGE_TYPE: memory
+      # In memory only: traces are lost on restart. The cap bounds the heap
+      # well inside the container limit, and GOMEMLIMIT makes the Go runtime
+      # collect garbage before the kernel would kill it.
+      MEMORY_MAX_TRACES: "5000"
+      GOMEMLIMIT: 600MiB
+    healthcheck:
+      # The admin port answers 200 once the collector and query service are up.
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:14269/"]
+      interval: 10s
+      timeout: 3s
+      retries: 12
+      start_period: 10s
+    logging: *logging
+    deploy:
+      resources:
+        limits:
+          cpus: "0.5"
+          memory: 768m
+    networks: [backend, proxy]
+
+  grafana:
+    image: grafana/grafana:12.1.1
+    restart: unless-stopped
+    environment:
+      # Served by Caddy at https://<site>/grafana/.
+      GF_SERVER_ROOT_URL: https://${LEDGERMESH_SITE_ADDRESS:?LEDGERMESH_SITE_ADDRESS is required}/grafana/
+      GF_SERVER_SERVE_FROM_SUB_PATH: "true"
+      # Caddy's basic_auth is the login. It passes the authenticated user in
+      # X-WEBAUTH-USER (overwriting anything the client sent) and strips the
+      # Authorization header. Grafana signs that user up as a Viewer.
+      GF_AUTH_PROXY_ENABLED: "true"
+      GF_AUTH_PROXY_HEADER_NAME: X-WEBAUTH-USER
+      GF_AUTH_PROXY_HEADER_PROPERTY: username
+      GF_AUTH_PROXY_AUTO_SIGN_UP: "true"
+      GF_USERS_AUTO_ASSIGN_ORG: "true"
+      GF_USERS_AUTO_ASSIGN_ORG_ROLE: Viewer
+      # Viewers may use Explore (to search traces); they still cannot save.
+      GF_USERS_VIEWERS_CAN_EDIT: "true"
+      GF_USERS_ALLOW_SIGN_UP: "false"
+      GF_USERS_ALLOW_ORG_CREATE: "false"
+      # No other way in: no anonymous access, no login form, no Grafana basic
+      # auth, and no admin account at all (datasources and dashboards are
+      # provisioned from files).
+      GF_AUTH_ANONYMOUS_ENABLED: "false"
+      GF_AUTH_DISABLE_LOGIN_FORM: "true"
+      GF_AUTH_DISABLE_SIGNOUT_MENU: "true"
+      GF_AUTH_BASIC_ENABLED: "false"
+      GF_SECURITY_DISABLE_INITIAL_ADMIN_CREATION: "true"
+      GF_SECURITY_COOKIE_SECURE: "true"
+      # No egress: do not try to phone home or fetch plugins.
+      GF_ANALYTICS_REPORTING_ENABLED: "false"
+      GF_ANALYTICS_CHECK_FOR_UPDATES: "false"
+      GF_ANALYTICS_CHECK_FOR_PLUGIN_UPDATES: "false"
+      GF_PLUGINS_PREINSTALL_DISABLED: "true"
+      GF_NEWS_NEWS_FEED_ENABLED: "false"
+      GF_DASHBOARDS_DEFAULT_HOME_DASHBOARD_PATH: /var/lib/grafana/dashboards/ledgermesh-comparison.json
+    volumes:
+      # The LM-034 provisioning and dashboard, mirrored into the bundle by
+      # `make staging-monitoring-sync`, plus the staging Jaeger datasource.
+      # Grafana keeps no state worth saving, so its database stays in the container.
+      - ./monitoring/grafana/provisioning:/etc/grafana/provisioning:ro
+      - ./monitoring/grafana/dashboards:/var/lib/grafana/dashboards:ro
+    depends_on:
+      prometheus:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:3000/grafana/api/health"]
+      interval: 10s
+      timeout: 3s
+      retries: 12
+      start_period: 20s
+    logging: *logging
+    deploy:
+      resources:
+        limits:
+          cpus: "0.5"
+          memory: 384m
+    networks: [backend, proxy]
+
   # ---- Web app: public landing page and guest demo (LM-051) ----
   # Runs from the Coordinator image: every service image holds the code of
   # every service, like the workers above. On the proxy network only: Caddy
@@ -546,6 +653,9 @@ services:
     environment:
       LEDGERMESH_SITE_ADDRESS: ${LEDGERMESH_SITE_ADDRESS:?LEDGERMESH_SITE_ADDRESS is required}
       LEDGERMESH_TLS: ${LEDGERMESH_TLS:?LEDGERMESH_TLS is required}
+      # bcrypt hash of the viewer password for /grafana/ and /jaeger/, from
+      # the secret ledgermesh-staging-viewer-password-hash (render-env.sh).
+      LEDGERMESH_VIEWER_PASSWORD_HASH: ${LEDGERMESH_VIEWER_PASSWORD_HASH:?LEDGERMESH_VIEWER_PASSWORD_HASH is required}
     volumes:
       - ./Caddyfile:/etc/caddy/Caddyfile:ro
       - ${LEDGERMESH_DATA_DIR:?LEDGERMESH_DATA_DIR is required}/caddy/data:/data
@@ -582,8 +692,8 @@ networks:
   # No internet egress and no published ports: Kafka, databases, workers, APIs.
   backend:
     internal: true
-  # Caddy to the four APIs and the web app only; also internal, so nothing
-  # on it has egress.
+  # Caddy to the four APIs, the web app, Grafana and Jaeger only; also
+  # internal, so nothing on it has egress.
   proxy:
     internal: true
   # Caddy only: egress for Let's Encrypt and the published ports 80/443.

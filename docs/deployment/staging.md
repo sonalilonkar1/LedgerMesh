@@ -32,6 +32,7 @@ Every commit on `main` whose images are published is deployed automatically (LM-
 15. [Landing page and guest demo](#15-landing-page-and-guest-demo)
 16. [Known limitations](#16-known-limitations)
 17. [Monitoring and alerting](#17-monitoring-and-alerting)
+18. [Grafana and Jaeger](#18-grafana-and-jaeger)
 
 ## 1. Architecture
 
@@ -49,7 +50,7 @@ Internet ──TCP 80/443──▶ caddy ──proxy──▶ coordinator + coor
 - **Two Coordinators (LM-058):** `coordinator` and `coordinator-b` run the same image and settings. They elect a leader through `etcd` ([docs/leadership.md](../leadership.md)). Only the leader runs the recovery loop and the Saga worker, and only the leader answers `GET /leadership` with 200, so Caddy sends Coordinator traffic to whichever one is leader (`lb_policy first`, health check on `/leadership`). If the leader stops, the other takes over within about 10 seconds. `etcd` is a single node: it gives real failover between the two Coordinators, not high availability of the VM.
 
 - **Firewall:** only TCP 80 and 443 are open to the internet. TCP 22 is open only to Google's IAP range `35.235.240.0/20`. The VM uses its own VPC, `ledgermesh-staging`, not the `default` network.
-- **Containers** (`infra/staging/compose.yaml`): Kafka, four PostgreSQL databases, four APIs, four Kafka consumers, the web app (landing page and guest demo, §15) and Caddy. Only Caddy has host ports. Every container has `restart: unless-stopped`, CPU and memory limits, and `json-file` logs capped at 5 × 10 MB.
+- **Containers** (`infra/staging/compose.yaml`): Kafka, four PostgreSQL databases, four APIs, four Kafka consumers, the web app (landing page and guest demo, §15), monitoring (§17), Jaeger and Grafana (§18) and Caddy. Only Caddy has host ports. Every container has `restart: unless-stopped`, CPU and memory limits, and `json-file` logs capped at 5 × 10 MB.
 - **Images:** `ghcr.io/sonalilonkar1/ledgermesh-<service>:<full commit sha>` ([IMAGES.md](../../infra/IMAGES.md)). The four consumers run the same images with a different command (`python -m services.<service>.app.saga_worker`, `python -m services.audit_ledger.app.event_worker`).
 - **Data** on the persistent disk:
 
@@ -82,6 +83,8 @@ Caddy (`infra/staging/Caddyfile`) forwards only these routes. Everything else, i
 | `GET /api/rewards`, `POST /api/demo/redemptions`, `GET /api/demo/redemptions/{transaction_id}` | Web app: the guest's rewards, redemptions and their status |
 | `GET /lab`, `GET /static/{lab.js,lab-view.js}` | Web app: failure scenario lab page (§15.1) |
 | `GET /api/lab`, `POST` and `DELETE /api/lab/access`, `POST` and `GET /api/lab/runs`, `GET /api/lab/runs/{run_id}` | Web app: lab scenarios and access state, the access code, and runs |
+| `/grafana`, `/grafana/*` (viewer login, else 401) | Grafana, read-only as a Viewer (§18) |
+| `/jaeger`, `/jaeger/*` (viewer login, else 401) | Jaeger UI and query API (§18) |
 
 `transaction_id` must be a hyphenated UUID; `user_id` and `reward_id` are up to 128 characters of `A-Z a-z 0-9 . _ -` and may not start with a dot. HTTP redirects to HTTPS. Requests over 64 KB are rejected.
 
@@ -404,6 +407,7 @@ Keep `caddy/` so the certificate is not requested again. `infra/scripts/seed.py`
 - Docker passes the passwords to containers as environment variables, so anyone with root or Docker access on the VM can read them: the named admins. The deploy service account used by the GitHub workflows has neither: it can only run the deploy agent as root, and the agent deploys only commits on `main` (§12).
 - `WEB_SESSION_SECRET` signs the guest demo's session cookies. It is not in Secret Manager: `render-env.sh` generates it on the VM the first time and keeps it from the existing `staging.env` on every later render, so guest sessions survive a redeploy. To rotate it, delete its line from `/etc/ledgermesh/staging.env` and redeploy; every open guest session ends. `collect-logs` redacts it like the passwords.
 - `LEDGERMESH_OPERATOR_TOKEN` and `LAB_ACCESS_CODE` (LM-058) are generated and kept the same way. The operator token protects the Coordinator's step-down route, which only the `lab` container calls over `backend`; it must differ from `WEB_SESSION_SECRET`. The lab access code unlocks the failure scenario lab (§15.1); `stack.sh lab-code` prints it. Rotate either by deleting its line and redeploying. `collect-logs` redacts both.
+- The viewer login for Grafana and Jaeger is a bcrypt hash in the secret `ledgermesh-staging-viewer-password-hash`, read by `render-env.sh` like the passwords. How to create and rotate it is in §18.
 - There is no GHCR token: the packages are public. If they become private, add a secret `ledgermesh-staging-ghcr-read-token` holding a token with only `read:packages`, grant the VM service account access to it, and run `docker login ghcr.io` from it before pulling (see `infra/IMAGES.md`, "Pulling from a staging host").
 
 **Rotate a database password** (for example after it was printed by mistake):
@@ -454,7 +458,7 @@ Creating an environment needs repository admin. **Sonali** creates it under **Se
 | Variable `STAGING_VM_NAME` | `ledgermesh-staging` |
 | Variable `GCP_WORKLOAD_IDENTITY_PROVIDER` | `projects/618161215720/locations/global/workloadIdentityPools/github/providers/ledgermesh-github` (printed by `bootstrap-wif.sh`) |
 | Variable `GCP_DEPLOY_SERVICE_ACCOUNT` | `ledgermesh-deployer@ledgermesh-staging.iam.gserviceaccount.com` |
-| Secrets | None. The workflow authenticates with OIDC; database passwords stay in Secret Manager. Add `GHCR_READ_TOKEN` only if the packages become private. |
+| Secrets | None required. The workflow authenticates with OIDC; database passwords stay in Secret Manager. Optional: `STAGING_VIEWER_PASSWORD`, the Grafana and Jaeger viewer password, so the hosted smoke suite also checks the login (§18). Add `GHCR_READ_TOKEN` only if the packages become private. |
 
 `bootstrap-wif.sh` creates the Workload Identity pool `github` and provider `ledgermesh-github`. The provider only accepts GitHub tokens whose claims match exactly:
 
@@ -614,3 +618,48 @@ The deploy downloads only `infra/staging`, so the rules and exporter code run fr
 - `stack.sh verify alerting` (also part of `verify all`) is a quiet readiness check: it reads state and never sends a notification.
 - Configure email delivery with the six `ALERT_*` values described in [the runbook](../runbooks/alerts.md#configure-email-delivery-in-staging).
 - `bash /opt/ledgermesh/staging/alert-drill.sh` is the controlled failure test (see the runbook).
+
+## 18. Grafana and Jaeger
+
+Staging runs the same Jaeger and Grafana as the local stack (LM-033 tracing and LM-034 dashboards): `jaegertracing/all-in-one:1.62.0` and `grafana/grafana:12.1.1`, with the local Grafana provisioning and the `ledgermesh-comparison` dashboard mirrored into `infra/staging/monitoring/grafana/` by `make staging-monitoring-sync`. Every API and Kafka consumer exports its spans to Jaeger with `OTEL_EXPORTER_OTLP_ENDPOINT=http://jaeger:4318`, as locally. SQL spans carry the statement text but never its parameters, and `/health` and `/metrics` are not traced ([tracing.md](../tracing.md)).
+
+| Open | URL |
+|---|---|
+| Dashboards (LM-034) | `https://34-83-5-88.sslip.io/grafana/` |
+| Traces in Grafana | Grafana, **Explore**, datasource **Jaeger** |
+| Jaeger UI | `https://34-83-5-88.sslip.io/jaeger/` |
+
+Both ask for one login: user `viewer` and the viewer password. Ask a team member for the password; it is never in Git, in a ticket or in the VM's files.
+
+How access works:
+
+- Caddy's `basic_auth` guards `/grafana` and `/jaeger` (and everything under them). Without the login the answer is 401 and nothing reaches Grafana or Jaeger. Every other path keeps the allowlist and the 404.
+- Caddy strips the `Authorization` header before proxying. For Grafana it sets `X-WEBAUTH-USER` to the user it authenticated, overwriting anything the client sent, and Grafana's `auth.proxy` signs that user in as a **Viewer**: dashboards and Explore, nothing can be saved. Anonymous access, the login form, Grafana's own basic auth, sign up and the admin account are all off.
+- Neither publishes a port, and both are only on the internal `backend` and `proxy` networks, so they have no internet egress.
+- Jaeger keeps traces in memory only (at most 5,000; they are gone after a restart). Memory limits: Jaeger 768 MB, Grafana 384 MB. All containers together are limited to about 12 GB of the VM's 16 GB.
+- `stack.sh verify health` checks that both paths answer 401 without the login. The hosted smoke suite checks the same, and with the `staging` environment secret `STAGING_VIEWER_PASSWORD` set it also logs in and checks the Viewer role, the dashboard and that Jaeger has Coordinator spans.
+
+**Where the credential lives.** Only a bcrypt hash is stored, in the Secret Manager secret `ledgermesh-staging-viewer-password-hash`, which only the VM service account can read (the deploy identity cannot, and `check-deploy-access.sh` checks that). `render-env.sh` reads it at deploy time into `/etc/ledgermesh/staging.env` as `LEDGERMESH_VIEWER_PASSWORD_HASH` (single-quoted, because the hash contains `$`), and Caddy reads it from its environment. The secret is required: without it the deploy stops in the `env` phase.
+
+**Create it once** (`provision.sh` does not, because a person has to choose the password). `htpasswd` prompts for the password, so it stays out of the shell history:
+
+```bash
+PROJECT=ledgermesh-staging
+VM_SA="ledgermesh-staging-vm@$PROJECT.iam.gserviceaccount.com"
+gcloud secrets create ledgermesh-staging-viewer-password-hash --project "$PROJECT" --quiet \
+  --replication-policy automatic --labels app=ledgermesh,env=staging
+htpasswd -nB -C 12 viewer | cut -d: -f2 | tr -d '\n' \
+  | gcloud secrets versions add ledgermesh-staging-viewer-password-hash --project "$PROJECT" --quiet --data-file -
+gcloud secrets add-iam-policy-binding ledgermesh-staging-viewer-password-hash --project "$PROJECT" --quiet \
+  --member "serviceAccount:$VM_SA" --role roles/secretmanager.secretAccessor
+```
+
+`caddy hash-password` prints the same kind of hash if you have Caddy instead of `htpasswd`. Optionally store the plain password as the `staging` environment secret `STAGING_VIEWER_PASSWORD` in GitHub, so the hosted smoke suite also checks the login.
+
+**Rotate it.** Add a new version with the `htpasswd` line above, then redeploy the running release so `render-env.sh` picks it up and Caddy is recreated with the new hash:
+
+```bash
+bash infra/staging/ci/remote.sh deploy <running sha> --actor <your GitHub login>
+```
+
+Then disable the old version (`gcloud secrets versions disable <n> --secret ledgermesh-staging-viewer-password-hash`), update `STAGING_VIEWER_PASSWORD` in GitHub if you set it, and share the new password with whoever needs it.

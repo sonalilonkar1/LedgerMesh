@@ -1,0 +1,14 @@
+# Staging only (not mirrored): the Jaeger datasource for Grafana's Explore and
+# trace links. Jaeger serves its UI and query API under /jaeger on staging
+# (--query.base-path), so the URL carries that prefix. The Prometheus
+# datasource next to this file is the mirrored local one.
+apiVersion: 1
+
+datasources:
+  - name: Jaeger
+    uid: jaeger
+    type: jaeger
+    access: proxy
+    url: http://jaeger:16686/jaeger
+    isDefault: false
+    editable: false

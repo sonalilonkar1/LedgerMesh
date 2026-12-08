@@ -40,6 +40,8 @@ PASSWORDS = {
     "CATALOG_DB_PASSWORD": "catalog.test~pw-0123456789",
     "AUDIT_LEDGER_DB_PASSWORD": "audit_ledger-test-pw-0123456789",  # gitleaks:allow
 }
+# bcrypt of a throwaway test password, for the viewer login (render-env.sh).
+VIEWER_HASH = "$2y$10$TLydLC95C.aNo8U3aXRFGOh/sxd1Ods1.dtIRRvdSv1eTrEutHV4C"  # gitleaks:allow
 A = "a" * 40
 B = "b" * 40
 C = "c" * 40
@@ -243,7 +245,9 @@ class Host:
         self.source = tmp_path / "source.env"
         self.source.write_text(
             "LEDGERMESH_SITE_ADDRESS=34-105-1-2.sslip.io\n"
-            "LEDGERMESH_TLS=ops@example.com\n" + "".join(f"{k}={v}\n" for k, v in PASSWORDS.items())
+            "LEDGERMESH_TLS=ops@example.com\n"
+            + "".join(f"{k}={v}\n" for k, v in PASSWORDS.items())
+            + f"LEDGERMESH_VIEWER_PASSWORD_HASH={VIEWER_HASH}\n"
         )
         self.source.chmod(0o600)
         # The bundle the workflow uploads: infra/staging with a fake stack.sh.

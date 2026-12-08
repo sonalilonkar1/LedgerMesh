@@ -98,6 +98,10 @@ WORKERS=(wallet-saga catalog-saga audit-consumer)
 # Monitoring and alerting (LM-053). The exporters have no health check, like the workers.
 MONITORING_TIER=(prometheus alertmanager)
 EXPORTERS=(ops-exporter invariant-exporter)
+# Traces (LM-033): Jaeger starts with the data tier, so the services export to
+# it from their first request. Grafana (LM-034) starts after Prometheus.
+TRACING_TIER=(jaeger)
+DASHBOARD_TIER=(grafana)
 DATA_TIER=(kafka etcd coordinator-db wallet-db catalog-db audit-ledger-db)
 GATEWAY_TIER=(coordinator coordinator-b wallet catalog audit-ledger lab web caddy)
 PASSWORD_KEYS=(COORDINATOR_DB_PASSWORD WALLET_DB_PASSWORD CATALOG_DB_PASSWORD AUDIT_LEDGER_DB_PASSWORD)
@@ -178,8 +182,9 @@ mode="$(file_mode "$ENV_FILE")"
 [[ "$mode" =~ ^[0-7]?[0-7]00$ ]] || die "$ENV_FILE has mode $mode; it contains secrets and must be 0600"
 
 env_value() {
-  # The last KEY=VALUE line for KEY; render-env.sh writes plain values.
-  sed -n "s/^$1=//p" "$ENV_FILE" | tail -n 1
+  # The last KEY=VALUE line for KEY; render-env.sh writes plain values, except
+  # the viewer hash, which it single-quotes (it contains `$`).
+  sed -n "s/^$1=//p" "$ENV_FILE" | tail -n 1 | sed "s/^'\(.*\)'$/\1/"
 }
 
 export LEDGERMESH_DATA_DIR="$DATA_DIR"
@@ -552,6 +557,19 @@ verify_health() {
   fi
   grep -q 'id="try-demo"' <<<"$body" || die "https://$site/ is not the LedgerMesh landing page"
   echo "ok  https://$site/ -> landing page"
+  # Grafana and Jaeger are behind the viewer login: without it, 401. The
+  # same curl options without --fail, which would turn the 401 into an error.
+  local probe_args=() arg
+  for arg in "${curl_args[@]}"; do
+    [[ "$arg" == "--fail" ]] || probe_args+=("$arg")
+  done
+  for path in /grafana/ /jaeger/; do
+    if ! body="$(curl "${probe_args[@]}" -o /dev/null -w '%{http_code}' "https://$site:$HTTPS_PORT$path" 2>&1)"; then
+      die "https://$site:$HTTPS_PORT$path did not answer: $body"
+    fi
+    [[ "$body" == "401" ]] || die "https://$site$path answered $body without the viewer login, expected 401"
+    echo "ok  https://$site$path -> 401 without the viewer login"
+  done
 }
 
 worker_state() {
@@ -670,7 +688,7 @@ collect_logs() {
       die "redaction failed for $key; the bundle was not written"
     fi
   done
-  for key in ALERT_SMTP_PASSWORD WEB_SESSION_SECRET LEDGERMESH_OPERATOR_TOKEN LAB_ACCESS_CODE; do
+  for key in ALERT_SMTP_PASSWORD WEB_SESSION_SECRET LEDGERMESH_VIEWER_PASSWORD_HASH LEDGERMESH_OPERATOR_TOKEN LAB_ACCESS_CODE; do
     value="$(env_value "$key")"
     [[ -n "$value" ]] || continue
     LM_REDACT="$value" find "$work" -type f -exec perl -pi -e 's/\Q$ENV{LM_REDACT}\E/[REDACTED]/g' {} +
@@ -690,7 +708,7 @@ case "$COMMAND" in
     resolve_images required
     prepare_dirs
     phase data-tier
-    compose up -d --wait --wait-timeout "$WAIT_TIMEOUT" "${DATA_TIER[@]}"
+    compose up -d --wait --wait-timeout "$WAIT_TIMEOUT" "${DATA_TIER[@]}" "${TRACING_TIER[@]}"
     phase prepared-transactions
     verify_prepared_transactions
     if [[ "$SKIP_MIGRATIONS" == 1 ]]; then
@@ -707,7 +725,7 @@ case "$COMMAND" in
     fi
     verify_topics
     phase services
-    compose up -d --wait --wait-timeout "$WAIT_TIMEOUT" --remove-orphans "${DATA_TIER[@]}" "${GATEWAY_TIER[@]}"
+    compose up -d --wait --wait-timeout "$WAIT_TIMEOUT" --remove-orphans "${DATA_TIER[@]}" "${TRACING_TIER[@]}" "${GATEWAY_TIER[@]}"
     phase demo-rewards
     create_demo_rewards
     # `compose up --wait` rejects containers whose health check is disabled,
@@ -720,6 +738,7 @@ case "$COMMAND" in
     # A new release changes only the mounted rules and config, which `up` does
     # not notice. SIGHUP reloads them without losing Prometheus's alert state.
     compose kill -s HUP "${MONITORING_TIER[@]}"
+    compose up -d --wait --wait-timeout "$WAIT_TIMEOUT" "${DASHBOARD_TIER[@]}"
     compose up -d "${EXPORTERS[@]}"
     phase verify
     verify all

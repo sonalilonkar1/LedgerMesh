@@ -1,6 +1,6 @@
 // Helpers shared by the console (LM-011) and the guest demo (LM-051).
 // Every value from the API is written with textContent, never as HTML.
-import { outcome } from "./polling.js";
+import { outcome, stepKind } from "./polling.js";
 
 export const MODES = { two_phase_commit: "Two-Phase Commit", saga: "Saga" };
 
@@ -61,7 +61,7 @@ export function renderTimeline(timeline) {
   list.replaceChildren();
   for (const step of timeline) {
     const item = document.createElement("li");
-    item.className = outcome(step.to_status);
+    item.className = stepKind(step.to_status);
     const when = document.createElement("time");
     when.dateTime = step.created_at;
     when.textContent = new Date(step.created_at).toLocaleTimeString();

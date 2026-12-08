@@ -3,9 +3,10 @@
 The Caddyfile's named matchers and `handle` blocks are parsed and replayed
 in order by a tiny router, so each allowed route is checked to reach the
 right upstream with the right path, and each internal or write route is
-checked to fall through to the catch-all 404. The live proof (the real Caddy,
-encoded paths included) is part of local validation and the LM-050 hosted
-smoke suite.
+checked to fall through to the catch-all 404. Grafana and Jaeger are the
+only routes behind the viewer login: the router answers 401 for them unless
+the request is authenticated. The live proof (the real Caddy, encoded paths
+included) is part of local validation and the LM-050 hosted smoke suite.
 """
 
 import re
@@ -19,17 +20,24 @@ CADDYFILE = (ROOT / "infra" / "staging" / "Caddyfile").read_text()
 UUID = "0b5c6c0e-9a4f-4d0c-8f5e-3f2a1b0c9d8e"
 
 
+def path_matches(pattern: str, path: str) -> bool:
+    # Caddy's path matcher: exact, or a prefix when the pattern ends in `*`.
+    if pattern.endswith("*"):
+        return path.startswith(pattern[:-1])
+    return path == pattern
+
+
 @dataclass
 class Matcher:
     method: str | None = None
-    path: str | None = None
+    paths: list[str] | None = None
     regexp: str | None = None
 
     def matches(self, method: str, path: str) -> bool:
         if self.method and method not in self.method.split():
             return False
-        if self.path is not None:
-            return path == self.path
+        if self.paths is not None:
+            return any(path_matches(pattern, path) for pattern in self.paths)
         if self.regexp is not None:
             return re.search(self.regexp, path) is not None
         return True
@@ -49,6 +57,31 @@ def strip_comments(text: str) -> list[str]:
     ]
 
 
+def block(lines: list[str], index: int) -> tuple[list[list[str]], int]:
+    """The directives inside the block opened on lines[index], nested ones
+    flattened in order, and the index of its closing brace."""
+    directives: list[list[str]] = []
+    depth = 1
+    index += 1
+    while True:
+        line = lines[index]
+        if line == "}":
+            depth -= 1
+            if depth == 0:
+                return directives, index
+        else:
+            directives.append(line.removesuffix("{").split())
+            if line.endswith("{"):
+                depth += 1
+        index += 1
+
+
+def snippet(text: str, name: str) -> list[list[str]]:
+    lines = strip_comments(text)
+    directives, _ = block(lines, lines.index(f"({name}) {{"))
+    return directives
+
+
 def parse_site(text: str) -> tuple[dict[str, Matcher], list[Handle]]:
     lines = strip_comments(text)
     start = lines.index("{$LEDGERMESH_SITE_ADDRESS} {")
@@ -66,7 +99,7 @@ def parse_site(text: str) -> tuple[dict[str, Matcher], list[Handle]]:
                 if key == "method":
                     matcher.method = value
                 elif key == "path":
-                    matcher.path = value
+                    matcher.paths = value.split()
                 elif key == "path_regexp":
                     matcher.regexp = value
                 else:
@@ -76,10 +109,7 @@ def parse_site(text: str) -> tuple[dict[str, Matcher], list[Handle]]:
         elif line.startswith("handle"):
             parts = line.split()
             handle = Handle(parts[1] if len(parts) == 3 else None)
-            index += 1
-            while lines[index] != "}":
-                handle.directives.append(lines[index].split())
-                index += 1
+            handle.directives, index = block(lines, index)
             handles.append(handle)
         elif line.endswith("{"):  # tls, request_body, header blocks
             while lines[index] != "}":
@@ -120,24 +150,36 @@ SNIPPETS = parse_snippets(CADDYFILE)
 
 
 def expanded(handle: Handle) -> list[list[str]]:
-    """A handle's directives with ``import <snippet>`` replaced by the snippet's."""
+    """A handle's directives with ``import <snippet>`` replaced by the snippet's.
+
+    ``import viewer_login`` is kept as it is: ``route`` checks it as the login.
+    """
     directives = []
     for directive in handle.directives:
-        if directive[0] == "import":
+        if directive[0] == "import" and directive[1] != "viewer_login":
             directives.extend(SNIPPETS[directive[1]])
         else:
             directives.append(directive)
     return directives
 
 
-def route(method: str, path: str) -> tuple[str, str] | int:
-    """(upstream, upstream path) for a proxied request, or the status code."""
+def route(method: str, path: str, *, login: bool = False) -> tuple[str, str] | int:
+    """(upstream, upstream path) for a proxied request, or the status code.
+
+    ``login``: the request carries the viewer's valid basic auth credentials.
+    """
     for handle in HANDLES:
         if handle.matcher is not None and not MATCHERS[handle.matcher].matches(method, path):
             continue
         rewritten = path
         for directive in expanded(handle):
-            if directive[0] == "rewrite":
+            if directive == ["import", "viewer_login"]:
+                if not login:
+                    return 401
+            elif directive[0] == "redir":
+                if path_matches(directive[1], rewritten):
+                    return int(directive[3])
+            elif directive[0] == "rewrite":
                 rewritten = directive[-1]
             elif directive[:2] == ["uri", "strip_prefix"]:
                 assert rewritten.startswith(directive[2])
@@ -333,7 +375,91 @@ def test_every_proxied_upstream_is_a_service_api():
         "catalog:8002",
         "audit-ledger:8003",
         "web:8080",  # LM-051: landing page and guest demo
+        "grafana:3000",  # behind the viewer login
+        "jaeger:16686",  # behind the viewer login
     }
+
+
+# ---- Grafana and Jaeger, behind the viewer login ---------------------------------------
+
+OBSERVABILITY = [
+    ("GET", "/grafana/", "grafana:3000"),
+    ("GET", "/grafana/d/ledgermesh-comparison", "grafana:3000"),
+    ("GET", "/grafana/api/health", "grafana:3000"),
+    ("POST", "/grafana/api/ds/query", "grafana:3000"),
+    ("GET", "/grafana/explore", "grafana:3000"),
+    ("GET", "/jaeger/", "jaeger:16686"),
+    ("GET", "/jaeger/search", "jaeger:16686"),
+    ("GET", "/jaeger/api/traces", "jaeger:16686"),
+    ("GET", "/jaeger/static/index.js", "jaeger:16686"),
+]
+
+
+@pytest.mark.parametrize(("method", "path", "upstream"), OBSERVABILITY)
+def test_observability_routes_need_the_viewer_login(method, path, upstream):
+    assert route(method, path) == 401
+    # The prefix is kept: Grafana serves from /grafana, Jaeger from /jaeger.
+    assert route(method, path, login=True) == (upstream, path)
+
+
+@pytest.mark.parametrize("path", ["/grafana", "/jaeger"])
+def test_the_bare_prefixes_redirect_only_after_the_login(path):
+    assert route("GET", path) == 401
+    assert route("GET", path, login=True) == 308
+
+
+@pytest.mark.parametrize(
+    "path", ["/grafanas", "/grafana-x", "/jaegerui", "/jaeger.json", "/api/grafana/", "/3000"]
+)
+def test_look_alike_prefixes_are_404(path):
+    assert route("GET", path, login=True) == 404
+
+
+@pytest.mark.parametrize(("method", "path", "upstream", "upstream_path"), ALLOWED)
+def test_the_public_routes_need_no_login(method, path, upstream, upstream_path):
+    assert route(method, path, login=False) == (upstream, upstream_path)
+
+
+def test_the_viewer_login_is_one_bcrypt_user_from_the_environment():
+    assert snippet(CADDYFILE, "viewer_login") == [
+        ["basic_auth"],
+        ["viewer", "{$LEDGERMESH_VIEWER_PASSWORD_HASH}"],
+    ]
+
+
+def handle_for(upstream: str) -> Handle:
+    (handle,) = [h for h in HANDLES if ["reverse_proxy", upstream] in h.directives]
+    return handle
+
+
+def proxy_block(upstream: str) -> list[list[str]]:
+    directives = handle_for(upstream).directives
+    return directives[directives.index(["reverse_proxy", upstream]) + 1 :]
+
+
+@pytest.mark.parametrize("upstream", ["grafana:3000", "jaeger:16686"])
+def test_the_login_is_checked_first_and_never_forwarded(upstream):
+    # `route` keeps the written order, so the login comes before the redirect.
+    assert handle_for(upstream).directives[:2] == [["route"], ["import", "viewer_login"]]
+    assert ["header_up", "-Authorization"] in proxy_block(upstream)
+
+
+def test_only_the_observability_routes_use_the_login():
+    with_login = {
+        d[1]
+        for h in HANDLES
+        if ["import", "viewer_login"] in h.directives
+        for d in h.directives
+        if d[0] == "reverse_proxy"
+    }
+    assert with_login == {"grafana:3000", "jaeger:16686"}
+
+
+def test_grafana_gets_the_caddy_authenticated_user_only():
+    # Grafana's auth.proxy trusts this header; Caddy overwrites whatever the
+    # client sent with the user it authenticated.
+    assert ["header_up", "X-WEBAUTH-USER", "{http.auth.user.id}"] in proxy_block("grafana:3000")
+    assert not any("X-WEBAUTH-USER" in d for d in proxy_block("jaeger:16686"))
 
 
 def test_no_forbidden_words_outside_comments():

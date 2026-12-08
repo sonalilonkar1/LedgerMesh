@@ -14,7 +14,13 @@ from concurrent.futures import ThreadPoolExecutor
 import httpx
 import pytest
 
-from tests.hosted._support import Settings, make_client, requires_hosted
+from tests.hosted._support import (
+    VIEWER_USER,
+    Settings,
+    make_client,
+    requires_hosted,
+    wait_for,
+)
 
 pytestmark = requires_hosted
 
@@ -185,3 +191,75 @@ def test_tls_is_verified(settings: Settings):
     strict = Settings(**{**settings.__dict__, "ca_bundle": certifi.where()})
     with make_client(strict) as other, pytest.raises(httpx.ConnectError):
         other.get("/health")
+
+
+# ---- Grafana and Jaeger: behind the viewer login ----------------------------------------
+# Caddy's basic_auth guards /grafana/ and /jaeger/ (infra/staging/Caddyfile).
+# Without credentials, or with wrong ones, they are 401 and reach nothing.
+# With LEDGERMESH_HOSTED_VIEWER_PASSWORD set (a CI secret), the login is also
+# checked to open both UIs; without it those checks are skipped.
+
+OBSERVABILITY = (
+    "/grafana/",
+    "/grafana",
+    "/grafana/api/health",
+    "/jaeger/",
+    "/jaeger",
+    "/jaeger/api/services",
+)
+
+
+@pytest.mark.parametrize("path", OBSERVABILITY)
+def test_observability_needs_the_viewer_login(client: httpx.Client, path: str):
+    response = client.get(path)
+    assert response.status_code == 401, f"GET {path}: HTTP {response.status_code}"
+    assert response.headers.get("www-authenticate", "").startswith("Basic"), f"GET {path}"
+    wrong = client.get(path, auth=(VIEWER_USER, f"wrong-{uuid.uuid4().hex}"))
+    assert wrong.status_code == 401, f"GET {path} with a wrong password: HTTP {wrong.status_code}"
+
+
+def _viewer(settings: Settings) -> tuple[str, str]:
+    if not settings.viewer_password:
+        pytest.skip("LEDGERMESH_HOSTED_VIEWER_PASSWORD is not set")
+    return (VIEWER_USER, settings.viewer_password)
+
+
+def test_the_viewer_login_opens_grafana_as_a_viewer(client: httpx.Client, settings: Settings):
+    auth = _viewer(settings)
+    health = client.get("/grafana/api/health", auth=auth)
+    assert health.status_code == 200, f"HTTP {health.status_code}"
+    user = client.get("/grafana/api/user", auth=auth)
+    assert user.status_code == 200, f"HTTP {user.status_code}: {user.text[:200]}"
+    assert user.json()["login"] == VIEWER_USER
+    assert user.json().get("isGrafanaAdmin") is False
+    orgs = client.get("/grafana/api/user/orgs", auth=auth)
+    assert {org["role"] for org in orgs.json()} == {"Viewer"}, orgs.text[:200]
+    # The LM-034 dashboard is provisioned.
+    dashboard = client.get("/grafana/api/dashboards/uid/ledgermesh-comparison", auth=auth)
+    assert dashboard.status_code == 200, f"HTTP {dashboard.status_code}"
+    # A viewer cannot change anything.
+    created = client.post(
+        "/grafana/api/folders", auth=auth, json={"title": f"smoke-{settings.token}"}
+    )
+    assert created.status_code == 403, f"a viewer created a folder: HTTP {created.status_code}"
+
+
+def test_the_viewer_login_opens_jaeger_with_traces(client: httpx.Client, settings: Settings):
+    auth = _viewer(settings)
+    page = client.get("/jaeger/", auth=auth)
+    assert page.status_code == 200, f"HTTP {page.status_code}"
+    # A traced request (not /health), then its span arrives within a batch
+    # export interval (5 seconds by default).
+    client.get(f"/v1/redemptions/{uuid.uuid4()}")
+
+    def traced_services() -> list[str]:
+        response = client.get("/jaeger/api/services", auth=auth)
+        assert response.status_code == 200, f"HTTP {response.status_code}"
+        return response.json().get("data") or []
+
+    wait_for(
+        traced_services,
+        lambda names: "coordinator" in names,
+        what="coordinator spans in Jaeger",
+        timeout=min(60.0, settings.wait_seconds),
+    )

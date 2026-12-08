@@ -24,6 +24,8 @@ environment by itself: every hosted test is skipped unless
 | `test_guest_demo.py::test_a_guest_cannot_see_another_guests_redemption` | LM-051: another guest gets 404 for it; a forged cookie or none gets 401 |
 | `test_guest_demo.py::test_ending_the_demo_ends_the_session` | LM-051: **End demo** clears the session |
 | `test_gateway.py::test_everything_else_is_an_empty_gateway_404` (LM-051 rows) | the web app's console and its API, guest-wallet creation and the Coordinator's timeline route are not public |
+| `test_gateway.py::test_observability_needs_the_viewer_login` | `/grafana` and `/jaeger` (and paths under them) answer 401 without the viewer login or with a wrong password |
+| `test_gateway.py::test_the_viewer_login_opens_grafana_as_a_viewer`, `test_the_viewer_login_opens_jaeger_with_traces` | only with `LEDGERMESH_HOSTED_VIEWER_PASSWORD`: the login opens Grafana as a Viewer that cannot create anything, the LM-034 dashboard is there, and Jaeger has Coordinator spans |
 | `test_redemptions.py::test_running_revision` | **skipped with the reason**: `/health` reports no revision; the workflows check it on the VM |
 
 **Why 2PC is skipped.** `POST /v1/redemptions` only records `REQUESTED`
@@ -118,7 +120,8 @@ coordinator, the run stops at once with one message saying so.
 | `LEDGERMESH_HOSTED_EXPECTED_REVISION` | Recorded in the diagnostics; see `test_running_revision`. |
 | `LEDGERMESH_HOSTED_TIMEOUT_SECONDS` | Budget for the whole run (default 300). |
 | `LEDGERMESH_HOSTED_WAIT_SECONDS` | Budget for one wait (default 120). |
-| `LEDGERMESH_HOSTED_CLOSED_PORTS` | Ports that must refuse TCP connections (default `22,2019,5432,8000-8003,9092,19092,29092,29093`), or `none`. |
+| `LEDGERMESH_HOSTED_CLOSED_PORTS` | Ports that must refuse TCP connections (default `22,2019,3000,4317,4318,5432,8000-8003,9090,9092,9093,14269,16686,19092,29092,29093`), or `none`. |
+| `LEDGERMESH_HOSTED_VIEWER_PASSWORD` | Optional: the Grafana and Jaeger viewer password (user `viewer`). Without it only the 401 checks run. The workflow passes the `staging` environment secret `STAGING_VIEWER_PASSWORD`. Never written to the diagnostics. |
 | `LEDGERMESH_HOSTED_ARTIFACTS` | Where `junit.xml` and `diagnostics.json` go (default `artifacts/hosted-smoke`). |
 
 ## Diagnostics

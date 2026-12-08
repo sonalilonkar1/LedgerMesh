@@ -42,11 +42,11 @@ SQL spans carry the statement text but never its parameters, so balances and use
 
 | Variable | Effect |
 |---|---|
-| `OTEL_EXPORTER_OTLP_ENDPOINT` | where to send spans (OTLP over HTTP). Set to `http://jaeger:4318` in `infra/compose.yaml`. Unset: spans are still created, so context still propagates, but nothing is exported. |
+| `OTEL_EXPORTER_OTLP_ENDPOINT` | where to send spans (OTLP over HTTP). Set to `http://jaeger:4318` in `infra/compose.yaml` and in `infra/staging/compose.yaml`. Unset: spans are still created, so context still propagates, but nothing is exported. |
 | `OTEL_SERVICE_NAME` | overrides the service name (default: the service's own name) |
 | `OTEL_SDK_DISABLED=true` | turns tracing off completely |
 
-The OTLP port is only reachable on the stack's private network. Only the Jaeger UI is published.
+The OTLP port is only reachable on the stack's private network. Only the Jaeger UI is published. On staging nothing is published: the UI is at `/jaeger/` behind the viewer login ([staging §18](deployment/staging.md#18-grafana-and-jaeger)).
 
 ## Tests
 

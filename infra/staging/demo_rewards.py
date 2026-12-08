@@ -20,6 +20,11 @@ Rules:
   change, and ``version`` is bumped, so a reservation running at the same time
   retries against the new row (services/catalog/app/repository.py).
 - Rows are never deleted: reservations refer to them.
+- Sold out: a reward with ``stock=0`` (``demo-hoodie``) is created with no
+  units and is never restocked, so every guest can redeem it and watch it
+  fail: 2PC aborts on Catalog's NO vote, and a Saga refunds the points it
+  deducted. With ``total_inventory`` 0, Catalog can never reserve a unit
+  of it, so sharing it between guests is safe.
 - Refuses unless ``LEDGERMESH_ENV`` is staging, local or test.
 """
 
@@ -45,6 +50,11 @@ class DemoReward:
     reward_id: str
     name: str
     point_cost: int
+    stock: int = STOCK
+
+    @property
+    def sold_out(self) -> bool:
+        return self.stock == 0
 
 
 REWARDS = (
@@ -52,6 +62,8 @@ REWARDS = (
     DemoReward("demo-movie", "Movie ticket", 250),
     DemoReward("demo-book", "Paperback book", 400),
     DemoReward("demo-earbuds", "Wireless earbuds", 900),
+    # The guest demo's failure case (LM-051): always sold out.
+    DemoReward("demo-hoodie", "Limited edition hoodie", 300, stock=0),
     # Failure scenario lab (LM-058, services/lab/app/registry.py). A lab wallet
     # has 1,000 points: the race scenarios redeem 600-point headphones, so
     # exactly one of 20 concurrent requests can succeed.
@@ -83,6 +95,7 @@ def ensure(url: str | None = None) -> dict[str, list[str]]:
     from services.catalog.app.repository import database_url
 
     ids = [reward.reward_id for reward in REWARDS]
+    restockable = [reward.reward_id for reward in REWARDS if not reward.sold_out]
     engine = create_engine(url or database_url())
     try:
         with engine.begin() as connection:
@@ -100,8 +113,8 @@ def ensure(url: str | None = None) -> dict[str, list[str]]:
                             "reward_id": reward.reward_id,
                             "name": reward.name,
                             "point_cost": reward.point_cost,
-                            "total_inventory": STOCK,
-                            "available_inventory": STOCK,
+                            "total_inventory": reward.stock,
+                            "available_inventory": reward.stock,
                         }
                         for reward in missing
                     ],
@@ -109,7 +122,7 @@ def ensure(url: str | None = None) -> dict[str, list[str]]:
             restocked = connection.execute(
                 update(rewards)
                 .where(
-                    rewards.c.reward_id.in_(ids),
+                    rewards.c.reward_id.in_(restockable),
                     rewards.c.available_inventory < RESTOCK_BELOW,
                 )
                 .values(

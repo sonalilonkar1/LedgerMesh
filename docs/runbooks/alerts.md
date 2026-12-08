@@ -55,7 +55,7 @@ Every rule carries an `owner` label. These are proposed owners: confirm them wit
 The alert email carries the environment, the service and a `dashboard_url`.
 
 - **Local:** Grafana at `http://localhost:3000/d/ledgermesh-comparison` and Prometheus at `http://localhost:9090/alerts`. Mail arrives in Mailpit at `http://localhost:8025`.
-- **Staging:** there is no Grafana and no published Prometheus port, so the alert links to this section. Query Prometheus from the VM (over IAP SSH, see [staging §11](../deployment/staging.md#11-admin-access)):
+- **Staging:** Grafana is at `https://34-83-5-88.sslip.io/grafana/d/ledgermesh-comparison` and traces at `https://34-83-5-88.sslip.io/jaeger/`, behind the viewer login ([staging §18](../deployment/staging.md#18-grafana-and-jaeger)). The alert links to this section because the Prometheus config does not know the site address. Prometheus has no published port; query it from the VM (over IAP SSH, see [staging §11](../deployment/staging.md#11-admin-access)):
 
   ```bash
   P="sudo docker compose -p ledgermesh-staging -f /opt/ledgermesh/staging/compose.yaml --env-file /etc/ledgermesh/staging.env"
@@ -267,7 +267,7 @@ Prometheus is at `http://localhost:9090/alerts`, Alertmanager at `http://localho
 
 - `AlertDeliveryFailing` itself is delivered over the channel that is failing, so it is visible in Prometheus and by the missing `Watchdog` heartbeat, not in the inbox. Check the heartbeat's arrival, or add a second channel, if that matters.
 - Email is the only channel. A chat webhook would be another receiver in the same config.
-- Staging has no Grafana. Alerts link to [Where to look](#where-to-look); adding Grafana to the staging stack is a separate task.
+- Alert emails link to [Where to look](#where-to-look), not straight to the staging Grafana, which is behind the viewer login.
 - Prometheus keeps 7 days of data on the VM's data disk. It is not backed up beyond the disk's daily snapshot.
 - One Alertmanager instance: if the VM is down, nothing is sent. An external uptime check on the public `/health` URL would cover that.
 - The drill has not been run against the hosted VM: it needs the SMTP relay settings above and a heads-up to the team.

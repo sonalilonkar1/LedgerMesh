@@ -142,6 +142,9 @@ jobs:
           PLANNED_RUN_ID: ${{ steps.plan.outputs.run_id }}
           LEDGERMESH_HOSTED_EXPECTED_REVISION: ${{ inputs.expected_revision }}
           LEDGERMESH_HOSTED_ARTIFACTS: artifacts/hosted-smoke
+          # Optional `staging` environment secret: the viewer password for
+          # /grafana/ and /jaeger/. Unset, only the 401 checks run.
+          LEDGERMESH_HOSTED_VIEWER_PASSWORD: ${{ secrets.STAGING_VIEWER_PASSWORD }}
         run: |
           set -euo pipefail
           if [[ "$FIXTURES" == "true" ]]; then
