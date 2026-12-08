@@ -43,8 +43,8 @@ who has an account.
 2. Enter any address, for example `presenter@example.com`, and press
    **Send sign-in link**. The page shows the generic message.
 3. In a second tab, open `https://34-83-5-88.sslip.io/inbox/`. The browser
-   asks for a user name and password: use the staging viewer credential (the
-   same one that protects Grafana, below).
+   asks for a user name and password: user `viewer` and the viewer password,
+   the same login as Grafana and Jaeger (below).
 4. Open the newest message, **Your LedgerMesh sign-in link**, and click the
    link. It opens `/auth/verify` on the public site.
 5. Press **Sign in to LedgerMesh**. The page now shows the email and the role
@@ -60,11 +60,19 @@ read by JavaScript; and the guest demo did not change.
 
 ## The inbox credential
 
-The inbox is protected by Caddy `basic_auth` with the same viewer credential
-as Grafana on staging, so there is one credential to hand to presenters and
-one to rotate. See [deployment/staging.md](../deployment/staging.md#10-secrets-and-rotation)
-for where it lives and how to rotate it. Without it `/inbox/` and every
-Mailpit API path answer `401`; the hosted smoke suite checks this.
+The inbox is behind Caddy's `basic_auth` with the same `viewer_login` snippet
+as Grafana and Jaeger: user `viewer`, checked against the bcrypt hash in the
+Secret Manager secret `ledgermesh-staging-viewer-password-hash`. There is one
+login to hand to presenters and one to rotate; ask a team member for the
+password. Where it lives, how to create it once and how to rotate it:
+[deployment/staging.md §18](../deployment/staging.md#18-grafana-and-jaeger).
+
+Without the login, `/inbox`, `/inbox/` and every Mailpit API path answer
+`401`, and Caddy never forwards the `Authorization` header to Mailpit.
+`stack.sh verify health` and the hosted smoke suite both check the `401`. With
+the `staging` environment secret `STAGING_VIEWER_PASSWORD` set, the hosted
+smoke suite also runs the whole flow: request a link, read it from the inbox,
+sign in, use the link again (refused) and sign out.
 
 ## Troubleshooting
 
@@ -74,4 +82,4 @@ Mailpit API path answer `401`; the hosted smoke suite checks this.
 | No email in the inbox | `stack.sh logs identity` shows `login email delivery failed` with an exception type if SMTP failed; check that `mailpit` is healthy. A restart of `mailpit` empties the inbox. |
 | `Too many requests` | Identity's limits: 5 links per address and 20 per IP in 15 minutes, 30 verify attempts per IP. Use another address, or wait. |
 | The link says it is invalid | It was used, it expired after 15 minutes, or a newer link for the same address replaced it. Request a new one. |
-| `/inbox/` keeps asking for a password | Wrong credential. It is the Grafana viewer credential. |
+| `/inbox/` keeps asking for a password | Wrong login. It is user `viewer` with the same password as `/grafana/`. |
