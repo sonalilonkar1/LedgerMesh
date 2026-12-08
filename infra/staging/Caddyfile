@@ -23,6 +23,13 @@
 #   POST /api/guest-sessions, GET|DELETE /api/guest-sessions/current,
 #   GET  /api/rewards, POST /api/demo/redemptions,
 #   GET  /api/demo/redemptions/{transaction_id}          -> web (guest demo API)
+#   GET  /lab and its assets, GET /api/lab, POST|DELETE /api/lab/access,
+#   POST|GET /api/lab/runs, GET /api/lab/runs/{run_id}   -> web (failure lab, LM-058)
+#
+# Coordinator routes go to whichever of the two Coordinators is the etcd
+# leader (LM-058): /leadership answers 200 only on the leader, so the other
+# one is marked unhealthy and skipped. During a handover both may be
+# unhealthy for a few seconds; a request then waits up to 10 s for a leader.
 {
 	# The admin API stays inside the container; it is never published.
 	admin localhost:2019
@@ -33,6 +40,18 @@
 	# The local CA is used only with `tls internal`; there is no trust store
 	# to install it into inside the container.
 	skip_install_trust
+}
+
+(coordinator_leader) {
+	reverse_proxy coordinator:8000 coordinator-b:8000 {
+		lb_policy first
+		lb_try_duration 10s
+		lb_try_interval 250ms
+		health_uri /leadership
+		health_status 200
+		health_interval 2s
+		health_timeout 2s
+	}
 }
 
 {$LEDGERMESH_SITE_ADDRESS} {
@@ -57,7 +76,7 @@
 		path /health
 	}
 	handle @coordinator_health {
-		reverse_proxy coordinator:8000
+		import coordinator_leader
 	}
 
 	@create_redemption {
@@ -65,7 +84,7 @@
 		path /v1/redemptions
 	}
 	handle @create_redemption {
-		reverse_proxy coordinator:8000
+		import coordinator_leader
 	}
 
 	@get_redemption {
@@ -73,7 +92,7 @@
 		path_regexp ^/v1/redemptions/[0-9a-fA-F-]{36}$
 	}
 	handle @get_redemption {
-		reverse_proxy coordinator:8000
+		import coordinator_leader
 	}
 
 	# ---- Per-service health -------------------------------------------------
@@ -84,7 +103,7 @@
 	}
 	handle @health_coordinator {
 		rewrite * /health
-		reverse_proxy coordinator:8000
+		import coordinator_leader
 	}
 
 	@health_wallet {
@@ -167,7 +186,7 @@
 
 	@web_assets {
 		method GET
-		path_regexp ^/static/(demo\.js|ui\.js|polling\.js|styles\.css)$
+		path_regexp ^/static/(demo\.js|ui\.js|polling\.js|styles\.css|lab\.js|lab-view\.js)$
 	}
 	handle @web_assets {
 		reverse_proxy web:8080
@@ -218,6 +237,50 @@
 		path_regexp ^/api/demo/redemptions/[0-9a-fA-F-]{36}$
 	}
 	handle @demo_redemption {
+		reverse_proxy web:8080
+	}
+
+	# ---- Failure scenario lab (LM-058) ---------------------------------------
+	# Watching is public; starting a run needs the lab access code, which the
+	# web app checks. The lab service itself is never routed.
+
+	@lab_page {
+		method GET
+		path /lab
+	}
+	handle @lab_page {
+		reverse_proxy web:8080
+	}
+
+	@lab_overview {
+		method GET
+		path /api/lab
+	}
+	handle @lab_overview {
+		reverse_proxy web:8080
+	}
+
+	@lab_access {
+		method POST DELETE
+		path /api/lab/access
+	}
+	handle @lab_access {
+		reverse_proxy web:8080
+	}
+
+	@lab_runs {
+		method GET POST
+		path /api/lab/runs
+	}
+	handle @lab_runs {
+		reverse_proxy web:8080
+	}
+
+	@lab_run {
+		method GET
+		path_regexp ^/api/lab/runs/[0-9A-Za-z-]{1,80}$
+	}
+	handle @lab_run {
 		reverse_proxy web:8080
 	}
 

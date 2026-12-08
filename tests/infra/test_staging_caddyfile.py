@@ -26,7 +26,7 @@ class Matcher:
     regexp: str | None = None
 
     def matches(self, method: str, path: str) -> bool:
-        if self.method and method != self.method:
+        if self.method and method not in self.method.split():
             return False
         if self.path is not None:
             return path == self.path
@@ -88,7 +88,46 @@ def parse_site(text: str) -> tuple[dict[str, Matcher], list[Handle]]:
     return matchers, handles
 
 
+def parse_snippets(text: str) -> dict[str, list[list[str]]]:
+    """Top-level directives of each ``(name) { ... }`` snippet; nested options skipped."""
+    lines = strip_comments(text)
+    snippets: dict[str, list[list[str]]] = {}
+    index = 0
+    while index < len(lines):
+        match = re.fullmatch(r"\((\w+)\) \{", lines[index])
+        if not match:
+            index += 1
+            continue
+        directives: list[list[str]] = []
+        depth = 1
+        index += 1
+        while depth:
+            line = lines[index]
+            if line == "}":
+                depth -= 1
+            else:
+                if depth == 1:
+                    directives.append(line.removesuffix("{").split())
+                if line.endswith("{"):
+                    depth += 1
+            index += 1
+        snippets[match[1]] = directives
+    return snippets
+
+
 MATCHERS, HANDLES = parse_site(CADDYFILE)
+SNIPPETS = parse_snippets(CADDYFILE)
+
+
+def expanded(handle: Handle) -> list[list[str]]:
+    """A handle's directives with ``import <snippet>`` replaced by the snippet's."""
+    directives = []
+    for directive in handle.directives:
+        if directive[0] == "import":
+            directives.extend(SNIPPETS[directive[1]])
+        else:
+            directives.append(directive)
+    return directives
 
 
 def route(method: str, path: str) -> tuple[str, str] | int:
@@ -97,7 +136,7 @@ def route(method: str, path: str) -> tuple[str, str] | int:
         if handle.matcher is not None and not MATCHERS[handle.matcher].matches(method, path):
             continue
         rewritten = path
-        for directive in handle.directives:
+        for directive in expanded(handle):
             if directive[0] == "rewrite":
                 rewritten = directive[-1]
             elif directive[:2] == ["uri", "strip_prefix"]:
@@ -142,6 +181,21 @@ ALLOWED = [
     ("GET", "/api/rewards", "web:8080", "/api/rewards"),
     ("POST", "/api/demo/redemptions", "web:8080", "/api/demo/redemptions"),
     ("GET", f"/api/demo/redemptions/{UUID}", "web:8080", f"/api/demo/redemptions/{UUID}"),
+    # Failure scenario lab (LM-058): page, assets and the web app's lab API.
+    ("GET", "/lab", "web:8080", "/lab"),
+    ("GET", "/static/lab.js", "web:8080", "/static/lab.js"),
+    ("GET", "/static/lab-view.js", "web:8080", "/static/lab-view.js"),
+    ("GET", "/api/lab", "web:8080", "/api/lab"),
+    ("POST", "/api/lab/access", "web:8080", "/api/lab/access"),
+    ("DELETE", "/api/lab/access", "web:8080", "/api/lab/access"),
+    ("POST", "/api/lab/runs", "web:8080", "/api/lab/runs"),
+    ("GET", "/api/lab/runs", "web:8080", "/api/lab/runs"),
+    (
+        "GET",
+        "/api/lab/runs/20261208T000000Z-saga-race-abc123",
+        "web:8080",
+        "/api/lab/runs/20261208T000000Z-saga-race-abc123",
+    ),
 ]
 
 DENIED = [
@@ -217,7 +271,42 @@ DENIED = [
     ("DELETE", f"/api/demo/redemptions/{UUID}"),
     ("GET", "/demo/"),
     ("GET", "/health/web"),
+    # The lab service and the Coordinators' leadership routes are never public.
+    ("GET", "/leadership"),
+    ("POST", "/internal/v1/leadership/step-down"),
+    ("GET", "/v1/scenarios"),
+    ("POST", "/v1/runs"),
+    ("GET", "/lab/"),
+    ("PUT", "/api/lab/access"),
+    ("GET", "/api/lab/access"),
+    ("DELETE", "/api/lab/runs"),
+    ("GET", "/api/lab/runs/a.b"),
+    ("GET", "/api/lab/runs/../../health"),
+    ("POST", f"/api/lab/runs/{UUID}"),
+    ("GET", "/static/lab.html"),
 ]
+
+
+def test_coordinator_routes_go_to_the_elected_leader():
+    # LM-058: both Coordinators, the first healthy one wins, and a Coordinator
+    # is healthy only while /leadership answers 200 (the leader).
+    (proxy,) = [d for d in SNIPPETS["coordinator_leader"] if d[0] == "reverse_proxy"]
+    assert proxy[1:] == ["coordinator:8000", "coordinator-b:8000"]
+    block = CADDYFILE[CADDYFILE.index("(coordinator_leader) {") :]
+    block = block[: block.index("\n}\n")]
+    for option in (
+        "lb_policy first",
+        "health_uri /leadership",
+        "health_status 200",
+        "lb_try_duration 10s",
+    ):
+        assert option in block, option
+    coordinator_handles = [
+        h for h in HANDLES if any("coordinator" in " ".join(d) for d in expanded(h))
+    ]
+    assert len(coordinator_handles) == 4
+    for handle in coordinator_handles:
+        assert ["import", "coordinator_leader"] in handle.directives
 
 
 @pytest.mark.parametrize(("method", "path", "upstream", "upstream_path"), ALLOWED)
@@ -236,9 +325,10 @@ def test_the_last_handle_is_a_catch_all_404():
 
 
 def test_every_proxied_upstream_is_a_service_api():
-    upstreams = {d[1] for h in HANDLES for d in h.directives if d[0] == "reverse_proxy"}
+    upstreams = {u for h in HANDLES for d in expanded(h) if d[0] == "reverse_proxy" for u in d[1:]}
     assert upstreams == {
         "coordinator:8000",
+        "coordinator-b:8000",  # LM-058: the second Coordinator
         "wallet:8001",
         "catalog:8002",
         "audit-ledger:8003",
