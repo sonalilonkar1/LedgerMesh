@@ -91,7 +91,7 @@ IMAGE_SERVICES=(coordinator wallet catalog audit-ledger)
 # Every long-running container and the image it runs (compose.yaml).
 CONTAINER_IMAGES=(
   "coordinator:coordinator" "wallet:wallet" "catalog:catalog" "audit-ledger:audit-ledger"
-  "coordinator-saga:coordinator" "wallet-saga:wallet" "catalog-saga:catalog" "audit-consumer:audit-ledger"
+  "coordinator-b:coordinator" "wallet-saga:wallet" "catalog-saga:catalog" "audit-consumer:audit-ledger"
 )
 PASSWORD_KEYS=(COORDINATOR_DB_PASSWORD WALLET_DB_PASSWORD CATALOG_DB_PASSWORD AUDIT_LEDGER_DB_PASSWORD)
 

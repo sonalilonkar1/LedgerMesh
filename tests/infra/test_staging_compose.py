@@ -35,9 +35,10 @@ APIS = {
         "LEDGERMESH_AUDIT_LEDGER_IMAGE",
     ),
 }
-# Worker -> (API it shares an image and database with, module it runs)
+# Worker -> (API it shares an image and database with, module it runs). The
+# Coordinator's Saga worker runs inside each Coordinator under its leadership
+# lease (LM-058), so it has no container of its own.
 WORKERS = {
-    "coordinator-saga": ("coordinator", "services.coordinator.app.saga_worker"),
     "wallet-saga": ("wallet", "services.wallet.app.saga_worker"),
     "catalog-saga": ("catalog", "services.catalog.app.saga_worker"),
     "audit-consumer": ("audit-ledger", "services.audit_ledger.app.event_worker"),
@@ -49,11 +50,16 @@ EXPORTERS = {"ops-exporter", "invariant-exporter"}
 MONITORING = {"prometheus", "alertmanager"}
 
 
+# Failure scenario lab (LM-058): leader election and the lab service.
+LEADERSHIP = {"etcd", "coordinator-b", "lab"}
+
+
 def test_stack_has_exactly_the_expected_services():
     assert set(SERVICES) == {
         "kafka",
         "caddy",
         "web",
+        *LEADERSHIP,
         *DATABASES,
         *APIS,
         *WORKERS,
@@ -183,8 +189,54 @@ def test_workers_run_an_existing_module_from_their_service_image(name, spec):
 
 
 def test_coordinator_saga_worker_can_reach_the_catalog():
-    # services/coordinator/app/saga_worker.py reads CATALOG_URL.
-    assert SERVICES["coordinator-saga"]["environment"]["CATALOG_URL"] == "http://catalog:8002"
+    # services/coordinator/app/saga_worker.py reads CATALOG_URL; it runs
+    # inside the Coordinators now (LM-058).
+    for name in ("coordinator", "coordinator-b"):
+        assert SERVICES[name]["environment"]["CATALOG_URL"] == "http://catalog:8002"
+
+
+def test_two_coordinators_elect_a_leader_through_etcd():
+    # LM-058: identical Coordinators; leadership on, through the one etcd node.
+    assert SERVICES["coordinator-b"] == SERVICES["coordinator"]
+    env = SERVICES["coordinator"]["environment"]
+    assert env["COORDINATOR_LEADERSHIP_ENABLED"] == "true"
+    assert env["ETCD_ENDPOINTS"] == "http://etcd:2379"
+    assert env["LEDGERMESH_OPERATOR_TOKEN"].startswith("${LEDGERMESH_OPERATOR_TOKEN:?")
+    assert SERVICES["coordinator"]["depends_on"]["etcd"] == {"condition": "service_healthy"}
+    # Leadership-enabled Saga processing must run inside the Coordinator API
+    # (services/coordinator/app/saga_worker.py refuses to run on its own).
+    for name, service in SERVICES.items():
+        assert "services.coordinator.app.saga_worker" not in str(service.get("command")), name
+
+
+def test_etcd_keeps_its_data_on_the_data_disk():
+    # The Wallet remembers the highest fencing token; a reset etcd would start
+    # tokens again at 1 and every commit would be refused as stale.
+    etcd = SERVICES["etcd"]
+    (volume,) = etcd["volumes"]
+    assert volume == "${LEDGERMESH_DATA_DIR:?LEDGERMESH_DATA_DIR is required}/etcd:/etcd-data"
+    assert "--data-dir=/etcd-data" in etcd["command"]
+    assert etcd["networks"] == ["backend"]
+    assert "ports" not in etcd
+    assert etcd["image"] == LOCAL["services"]["etcd-1"]["image"]
+
+
+def test_lab_runs_from_the_coordinator_image_with_no_database_or_public_route():
+    lab = SERVICES["lab"]
+    env = lab["environment"]
+    assert lab["image"] == SERVICES["coordinator"]["image"]
+    assert "services.lab.app.main:app" in lab["command"]
+    assert importlib.util.find_spec("services.lab.app.main") is not None
+    assert env["LEDGERMESH_ENV"] == "staging"
+    assert env["LAB_COORDINATOR_URLS"] == (
+        "coordinator=http://coordinator:8000,coordinator-b=http://coordinator-b:8000"
+    )
+    assert env["LAB_INVARIANTS_URL"] == "http://invariant-exporter:9105/metrics"
+    assert "DATABASE_URL" not in env
+    assert set(lab["networks"]) == {"backend", "proxy"}
+    assert "ports" not in lab
+    caddyfile = (STAGING / "Caddyfile").read_text()
+    assert "lab:8090" not in caddyfile
 
 
 def test_only_caddy_has_egress_and_caddy_cannot_reach_data():
@@ -208,6 +260,11 @@ def test_only_caddy_has_egress_and_caddy_cannot_reach_data():
     # The web app (LM-051) calls the APIs over the proxy network and has no
     # database, Kafka or egress.
     assert SERVICES["web"]["networks"] == ["proxy"]
+    # LM-058: etcd is data tier; the second Coordinator is an API; the lab
+    # needs Kafka (backend) and is called by the web app (proxy).
+    assert SERVICES["etcd"]["networks"] == ["backend"]
+    assert set(SERVICES["coordinator-b"]["networks"]) == {"backend", "proxy"}
+    assert set(SERVICES["lab"]["networks"]) == {"backend", "proxy"}
 
 
 def test_vm_blocks_container_traffic_to_the_metadata_server():
@@ -297,11 +354,11 @@ def test_staging_prometheus_scrapes_every_container_it_alerts_on():
     }
     assert {"coordinator:8000", "wallet:8001", "catalog:8002", "audit-ledger:8003"} <= targets
     assert {
+        "coordinator-b:8000",
         "wallet-saga:9101",
         "catalog-saga:9102",
-        "coordinator-saga:9103",
         "audit-consumer:9104",
-    } <= targets
+    } <= (targets)
     assert {"invariant-exporter:9105", "ops-exporter:9106", "alertmanager:9093"} <= targets
     assert config["global"]["external_labels"]["environment"] == "staging"
     assert config["alerting"]["alertmanagers"][0]["static_configs"][0]["targets"] == [
@@ -329,7 +386,10 @@ def test_web_app_runs_from_a_published_image_in_staging_mode():
     assert "services.web.app.main:app" in web["command"]
     assert importlib.util.find_spec("services.web.app.main") is not None
     assert env["LEDGERMESH_ENV"] == "staging"
-    assert env["COORDINATOR_URL"] == "http://coordinator:8000"
+    # Both Coordinators: a follower's 503 falls over to the leader (LM-058).
+    assert env["COORDINATOR_URL"] == "http://coordinator:8000,http://coordinator-b:8000"
+    assert env["LAB_URL"] == "http://lab:8090"
+    assert env["LAB_ACCESS_CODE"].startswith("${LAB_ACCESS_CODE:?")
     assert env["WALLET_URL"] == "http://wallet:8001"
     assert env["CATALOG_URL"] == "http://catalog:8002"
     assert env["WEB_SESSION_SECRET"].startswith("${WEB_SESSION_SECRET:?")

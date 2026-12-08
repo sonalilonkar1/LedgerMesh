@@ -29,7 +29,7 @@ CONTAINERS = {
     "wallet": "wallet",
     "catalog": "catalog",
     "audit-ledger": "audit-ledger",
-    "coordinator-saga": "coordinator",
+    "coordinator-b": "coordinator",
     "wallet-saga": "wallet",
     "catalog-saga": "catalog",
     "audit-consumer": "audit-ledger",

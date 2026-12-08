@@ -15,7 +15,16 @@
 #   /var/lib/ledgermesh on the VM), so it survives container and VM recreation.
 # - Migrations and the LM-018 topic bootstrap are explicit one-off steps run by
 #   infra/staging/stack.sh before the services start (RUN_MIGRATIONS=false).
-# - The Saga workers and the audit consumer run as their own containers.
+# - The Wallet and Catalog Saga workers and the audit consumer run as their
+#   own containers. The Coordinator's Saga worker runs inside each Coordinator,
+#   under its leadership lease (services/coordinator/app/main.py).
+# - Coordinator leader election (LM-058): two Coordinators share one database
+#   and elect a leader through a single etcd node. Only the leader admits new
+#   work; Caddy and the web app send traffic to whichever one leads. The etcd
+#   data is persistent: the Wallet remembers the highest fencing token it has
+#   seen, so a reset etcd (tokens starting again at 1) would be refused.
+# - The failure scenario lab (LM-058) runs allow-listed faults on request
+#   from the web app; it has no public route.
 # - Monitoring (LM-053): Prometheus, Alertmanager and two small exporters run on
 #   the private network. Alertmanager is the only container besides Caddy with
 #   egress (it must reach the SMTP relay); the VM's DOCKER-USER rule still
@@ -89,6 +98,41 @@ x-worker: &worker
   networks: [backend]
 
 services:
+  # ---- Coordinator leader election (LM-058) ----
+  # One node: enough for one leader at a time and strictly increasing fencing
+  # tokens. Its data lives on the data disk, like the databases.
+
+  etcd:
+    image: quay.io/coreos/etcd:v3.5.17
+    restart: unless-stopped
+    command:
+      - /usr/local/bin/etcd
+      - --name=etcd
+      - --data-dir=/etcd-data
+      - --listen-client-urls=http://0.0.0.0:2379
+      - --advertise-client-urls=http://etcd:2379
+      - --listen-peer-urls=http://127.0.0.1:2380
+      - --initial-advertise-peer-urls=http://127.0.0.1:2380
+      - --initial-cluster=etcd=http://127.0.0.1:2380
+      - --initial-cluster-state=new
+      - --initial-cluster-token=ledgermesh-staging-etcd
+      - --quota-backend-bytes=268435456
+    volumes:
+      - ${LEDGERMESH_DATA_DIR:?LEDGERMESH_DATA_DIR is required}/etcd:/etcd-data
+    healthcheck:
+      test: ["CMD", "etcdctl", "--endpoints=http://127.0.0.1:2379", "endpoint", "health"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+      start_period: 10s
+    logging: *logging
+    deploy:
+      resources:
+        limits:
+          cpus: "0.25"
+          memory: 256m
+    networks: [backend]
+
   kafka:
     image: apache/kafka:4.4.0
     restart: unless-stopped
@@ -166,7 +210,11 @@ services:
 
   # ---- Service APIs (default image command: infra/docker/start-service.sh) ----
 
-  coordinator:
+  # Two Coordinators with leader election (LM-058). Both run the API, the 2PC
+  # recovery loop and the Coordinator's Saga worker; only the etcd leader
+  # admits new redemptions and processes Saga results, and a follower answers
+  # 503. Same image, database and settings: coordinator-b is a copy.
+  coordinator: &coordinator
     <<: *api
     image: ${LEDGERMESH_COORDINATOR_IMAGE:?LEDGERMESH_COORDINATOR_IMAGE is required}
     environment:
@@ -177,6 +225,13 @@ services:
       KAFKA_BOOTSTRAP_SERVERS: kafka:19092
       COORDINATOR_RECOVERY_ENABLED: "true"
       COORDINATOR_RECOVERY_INTERVAL_SECONDS: "5"
+      COORDINATOR_LEADERSHIP_ENABLED: "true"
+      COORDINATOR_LEADER_TTL_SECONDS: "9"
+      COORDINATOR_LEADER_RENEW_INTERVAL_SECONDS: "2"
+      ETCD_REQUEST_TIMEOUT_SECONDS: "1"
+      ETCD_ENDPOINTS: http://etcd:2379
+      # Opens /internal routes to the failure lab's step-down request only.
+      LEDGERMESH_OPERATOR_TOKEN: ${LEDGERMESH_OPERATOR_TOKEN:?LEDGERMESH_OPERATOR_TOKEN is required}
       WALLET_URL: http://wallet:8001
       CATALOG_URL: http://catalog:8002
     depends_on:
@@ -184,9 +239,13 @@ services:
         condition: service_healthy
       kafka:
         condition: service_healthy
+      etcd:
+        condition: service_healthy
     healthcheck:
       <<: *service-healthcheck
       test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/health', timeout=2)"]
+
+  coordinator-b: *coordinator
 
   wallet:
     <<: *api
@@ -243,21 +302,6 @@ services:
       test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8003/health', timeout=2)"]
 
   # ---- Kafka consumers (Make targets run-*-saga / run-audit-consumer locally) ----
-
-  coordinator-saga:
-    <<: *worker
-    image: ${LEDGERMESH_COORDINATOR_IMAGE:?LEDGERMESH_COORDINATOR_IMAGE is required}
-    command: ["python", "-m", "services.coordinator.app.saga_worker"]
-    environment:
-      SERVICE_NAME: coordinator-saga
-      LEDGERMESH_METRICS_HOST: "0.0.0.0"
-      LEDGERMESH_ENV: staging
-      DATABASE_URL: postgresql+psycopg://coordinator:${COORDINATOR_DB_PASSWORD:?COORDINATOR_DB_PASSWORD is required}@coordinator-db:5432/coordinator
-      KAFKA_BOOTSTRAP_SERVERS: kafka:19092
-      CATALOG_URL: http://catalog:8002
-    depends_on:
-      coordinator:
-        condition: service_healthy
 
   wallet-saga:
     <<: *worker
@@ -432,11 +476,14 @@ services:
     environment:
       SERVICE_NAME: web
       LEDGERMESH_ENV: staging
-      COORDINATOR_URL: http://coordinator:8000
+      # Both Coordinators: a follower's 503 falls over to the leader (LM-058).
+      COORDINATOR_URL: http://coordinator:8000,http://coordinator-b:8000
       WALLET_URL: http://wallet:8001
       CATALOG_URL: http://catalog:8002
       WEB_SESSION_SECRET: ${WEB_SESSION_SECRET:?WEB_SESSION_SECRET is required}
       WEB_COOKIE_SECURE: "true"
+      LAB_URL: http://lab:8090
+      LAB_ACCESS_CODE: ${LAB_ACCESS_CODE:?LAB_ACCESS_CODE is required}
     depends_on:
       coordinator:
         condition: service_healthy
@@ -453,6 +500,40 @@ services:
           cpus: "0.5"
           memory: 256m
     networks: [proxy]
+
+  # ---- Failure scenario lab (LM-058) ----
+  # Runs the allow-listed scenarios (services/lab/app/registry.py) when the web
+  # app asks. backend: Kafka, the APIs and the invariant exporter. proxy: the
+  # web app reaches it there. No database, no egress, no public route.
+
+  lab:
+    <<: *api
+    image: ${LEDGERMESH_COORDINATOR_IMAGE:?LEDGERMESH_COORDINATOR_IMAGE is required}
+    command: ["python", "-m", "uvicorn", "services.lab.app.main:app", "--host", "0.0.0.0", "--port", "8090"]
+    environment:
+      SERVICE_NAME: lab
+      LEDGERMESH_ENV: staging
+      KAFKA_BOOTSTRAP_SERVERS: kafka:19092
+      LAB_COORDINATOR_URLS: coordinator=http://coordinator:8000,coordinator-b=http://coordinator-b:8000
+      WALLET_URL: http://wallet:8001
+      CATALOG_URL: http://catalog:8002
+      LAB_INVARIANTS_URL: http://invariant-exporter:9105/metrics
+      LEDGERMESH_OPERATOR_TOKEN: ${LEDGERMESH_OPERATOR_TOKEN:?LEDGERMESH_OPERATOR_TOKEN is required}
+    depends_on:
+      coordinator:
+        condition: service_healthy
+      wallet:
+        condition: service_healthy
+      catalog:
+        condition: service_healthy
+    healthcheck:
+      <<: *service-healthcheck
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8090/health', timeout=2)"]
+    deploy:
+      resources:
+        limits:
+          cpus: "0.5"
+          memory: 256m
 
   # ---- Public HTTPS gateway: the only container with host ports ----
 
@@ -471,6 +552,8 @@ services:
       - ${LEDGERMESH_DATA_DIR:?LEDGERMESH_DATA_DIR is required}/caddy/config:/config
     depends_on:
       coordinator:
+        condition: service_healthy
+      coordinator-b:
         condition: service_healthy
       wallet:
         condition: service_healthy

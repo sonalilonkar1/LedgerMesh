@@ -22,7 +22,10 @@
 #                       credentials, and only inserts smoke-<run_id>-* rows.
 #   demo-rewards        Create the guest demo's demo-* rewards in the running
 #                       catalog container, and restock them when low (LM-051).
-#                       `up` runs it too.
+#                       `up` runs it too. Also seeds the failure lab's lab-*
+#                       rewards (LM-058), which the web app never lists.
+#   lab-code            Print the failure lab's access code (LM-058), to give
+#                       to the people running the demo. Run it on the VM only.
 #   restart             Restart every container (data is kept).
 #   down                Stop and remove the containers. Data on --data-dir is
 #                       kept; this script never deletes data.
@@ -89,12 +92,14 @@ SERVICES=(
   "catalog:catalog:8002:catalog-db:catalog:catalog:LEDGERMESH_CATALOG_IMAGE"
   "audit-ledger:audit_ledger:8003:audit-ledger-db:audit_ledger:audit_ledger:LEDGERMESH_AUDIT_LEDGER_IMAGE"
 )
-WORKERS=(coordinator-saga wallet-saga catalog-saga audit-consumer)
+# The Coordinator's Saga worker runs inside each Coordinator, under its
+# leadership lease (LM-058), so it is not a container of its own.
+WORKERS=(wallet-saga catalog-saga audit-consumer)
 # Monitoring and alerting (LM-053). The exporters have no health check, like the workers.
 MONITORING_TIER=(prometheus alertmanager)
 EXPORTERS=(ops-exporter invariant-exporter)
-DATA_TIER=(kafka coordinator-db wallet-db catalog-db audit-ledger-db)
-GATEWAY_TIER=(coordinator wallet catalog audit-ledger web caddy)
+DATA_TIER=(kafka etcd coordinator-db wallet-db catalog-db audit-ledger-db)
+GATEWAY_TIER=(coordinator coordinator-b wallet catalog audit-ledger lab web caddy)
 PASSWORD_KEYS=(COORDINATOR_DB_PASSWORD WALLET_DB_PASSWORD CATALOG_DB_PASSWORD AUDIT_LEDGER_DB_PASSWORD)
 
 die() {
@@ -115,7 +120,7 @@ phase() {
 }
 
 usage() {
-  sed -n '2,57p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'
+  sed -n '2,60p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'
 }
 
 field() {
@@ -218,7 +223,7 @@ compose() {
 
 prepare_dirs() {
   local dir
-  for dir in kafka postgres/coordinator postgres/wallet postgres/catalog postgres/audit-ledger caddy/data caddy/config prometheus alertmanager/config alertmanager/data; do
+  for dir in kafka etcd postgres/coordinator postgres/wallet postgres/catalog postgres/audit-ledger caddy/data caddy/config prometheus alertmanager/config alertmanager/data; do
     mkdir -p "$DATA_DIR/$dir"
   done
   if [[ "$(id -u)" == "0" ]]; then
@@ -501,7 +506,7 @@ verify_health() {
     [[ "$name" == *-run-* ]] && continue
     health="$(container_health "$name")"
     case "$service" in
-      coordinator-saga | wallet-saga | catalog-saga | audit-consumer | ops-exporter | invariant-exporter) continue ;;
+      wallet-saga | catalog-saga | audit-consumer | ops-exporter | invariant-exporter) continue ;;
     esac
     [[ "$health" == "healthy" ]] || die "$service is $health"
     echo "ok  $service healthy"
@@ -665,7 +670,7 @@ collect_logs() {
       die "redaction failed for $key; the bundle was not written"
     fi
   done
-  for key in ALERT_SMTP_PASSWORD WEB_SESSION_SECRET; do
+  for key in ALERT_SMTP_PASSWORD WEB_SESSION_SECRET LEDGERMESH_OPERATOR_TOKEN LAB_ACCESS_CODE; do
     value="$(env_value "$key")"
     [[ -n "$value" ]] || continue
     LM_REDACT="$value" find "$work" -type f -exec perl -pi -e 's/\Q$ENV{LM_REDACT}\E/[REDACTED]/g' {} +
@@ -739,6 +744,11 @@ case "$COMMAND" in
   collect-logs) resolve_images optional; collect_logs "${CMD_ARGS[0]:-}" ;;
   fixtures) resolve_images optional; create_fixtures "${CMD_ARGS[0]:-}" ;;
   demo-rewards) resolve_images optional; create_demo_rewards ;;
+  lab-code)
+    code="$(env_value LAB_ACCESS_CODE)"
+    [[ -n "$code" ]] || die "LAB_ACCESS_CODE is missing from $ENV_FILE (re-render it with render-env.sh)"
+    echo "$code"
+    ;;
   restart) resolve_images optional; compose restart ;;
   down) resolve_images optional; compose down --remove-orphans ;;
   *) usage >&2; die "unknown command: $COMMAND" ;;
