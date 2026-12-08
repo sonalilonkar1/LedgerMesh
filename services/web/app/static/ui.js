@@ -61,6 +61,7 @@ export function renderTimeline(timeline) {
   list.replaceChildren();
   for (const step of timeline) {
     const item = document.createElement("li");
+    item.className = outcome(step.to_status);
     const when = document.createElement("time");
     when.dateTime = step.created_at;
     when.textContent = new Date(step.created_at).toLocaleTimeString();

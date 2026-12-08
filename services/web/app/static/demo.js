@@ -78,9 +78,21 @@ async function refreshSession() {
   }
 }
 
+// Large seeded inventories read better as "In stock" than as a raw count.
+function formatStock(body) {
+  for (const row of body.rows) {
+    const stockCell = row.cells[2];
+    if (row.cells.length < 5 || !stockCell) continue;
+    const stock = Number(stockCell.textContent);
+    if (!Number.isFinite(stock)) continue;
+    stockCell.textContent = stock > 9999 ? "In stock" : stock.toLocaleString();
+  }
+}
+
 async function loadRewards() {
   try {
     renderRewards($("rewards"), await api("/api/rewards"), redeem, MAX_QUANTITY);
+    formatStock($("rewards"));
   } catch (error) {
     showError(error.message);
   }

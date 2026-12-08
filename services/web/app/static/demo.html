@@ -4,79 +4,124 @@
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
     <title>LedgerMesh guest demo</title>
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+    <link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500&family=IBM+Plex+Sans:wght@400;500;600;700&display=swap" rel="stylesheet" />
     <link rel="stylesheet" href="/static/styles.css" />
   </head>
-  <body>
-    <header>
-      <p class="breadcrumb"><a href="/">LedgerMesh</a> / Guest demo</p>
-      <h1>Guest demo</h1>
-      <p class="subtitle">Redeem a reward with Two-Phase Commit or a Saga, and watch it happen.</p>
-    </header>
+  <body class="app">
+    <nav class="topbar" aria-label="Main">
+      <div class="topbar-inner">
+        <a class="brand" href="/" aria-label="LedgerMesh home">
+          <svg class="logo" viewBox="0 0 24 24" aria-hidden="true"><rect width="24" height="24" rx="6" fill="currentColor"/><path d="M7 7H17V17H7Z M7 7L17 17" fill="none" stroke="#fff" stroke-width="1.5" opacity=".75"/><g fill="#fff"><circle cx="7" cy="7" r="2.3"/><circle cx="17" cy="7" r="2.3"/><circle cx="17" cy="17" r="2.3"/><circle cx="7" cy="17" r="2.3"/></g></svg>
+          LedgerMesh
+        </a>
+        <div class="topnav">
+          <a href="/#how">How it works</a>
+          <a href="/#compare">Protocols</a>
+          <a href="https://github.com/sonalilonkar1/LedgerMesh">GitHub</a>
+        </div>
+        <span class="env-tag">Guest session</span>
+      </div>
+    </nav>
 
-    <main>
+    <div class="head-band">
+    <header class="page-head">
+      <div>
+        <p class="breadcrumb"><a href="/">LedgerMesh</a> / Guest demo</p>
+        <h1>Guest demo</h1>
+        <p class="subtitle">Redeem a reward with Two-Phase Commit or a Saga, and watch it happen.</p>
+      </div>
+    </header>
+    </div>
+
+    <main class="workspace">
       <div id="error" class="error" role="alert" hidden></div>
 
-      <section id="starting" aria-live="polite">
+      <section id="starting" class="panel" aria-live="polite">
         <p id="starting-text">Starting your guest demo…</p>
         <button id="start" type="button" hidden>Start a new demo</button>
       </section>
 
-      <section id="account" aria-labelledby="account-heading" hidden>
-        <h2 id="account-heading">Your guest wallet</h2>
-        <div class="row">
-          <p class="balance-big"><strong id="balance">…</strong> points</p>
-          <p class="muted">
-            <span id="redemptions-left"></span> redemptions left ·
-            session ends in <span id="expires"></span>
-          </p>
-          <button id="end" type="button" class="secondary">End demo</button>
+      <div class="cols">
+        <div class="col-main">
+          <section id="account" class="panel" aria-labelledby="account-heading" hidden>
+            <h2 id="account-heading" class="visually-hidden">Your guest wallet</h2>
+            <dl class="kpis">
+              <div><dt>Balance</dt><dd class="balance-big"><strong id="balance">…</strong> <span>points</span></dd></div>
+              <div><dt>Redemptions left</dt><dd><span id="redemptions-left"></span></dd></div>
+              <div><dt>Session ends in</dt><dd><span id="expires"></span></dd></div>
+            </dl>
+            <button id="end" type="button" class="secondary">End demo</button>
+          </section>
+
+          <section id="mode" class="panel" aria-labelledby="mode-heading" hidden>
+            <div class="panel-head">
+              <h2 id="mode-heading">Coordination mode</h2>
+              <p class="muted">Applies to your next redemption.</p>
+            </div>
+            <fieldset class="modes">
+              <legend class="visually-hidden">Coordination mode</legend>
+              <label>
+                <input type="radio" name="mode" value="two_phase_commit" checked />
+                <span class="mode-text">
+                  Two-Phase Commit (2PC)
+                  <span class="mode-desc">Prepare both services, then commit or abort together.</span>
+                </span>
+              </label>
+              <label>
+                <input type="radio" name="mode" value="saga" />
+                <span class="mode-text">
+                  Saga
+                  <span class="mode-desc">Commit step by step, compensate on failure.</span>
+                </span>
+              </label>
+            </fieldset>
+          </section>
+
+          <section id="catalog" class="panel flush" aria-labelledby="rewards-heading" hidden>
+            <div class="panel-head">
+              <h2 id="rewards-heading">Rewards</h2>
+              <p class="muted">Up to 5 per redemption.</p>
+            </div>
+            <div class="table-scroll">
+              <table class="data rewards">
+                <thead>
+                  <tr><th>Reward</th><th class="num">Points</th><th>Availability</th><th>Quantity</th><th><span class="visually-hidden">Action</span></th></tr>
+                </thead>
+                <tbody id="rewards"></tbody>
+              </table>
+            </div>
+          </section>
         </div>
-      </section>
 
-      <section id="mode" aria-labelledby="mode-heading" hidden>
-        <h2 id="mode-heading">Coordination mode</h2>
-        <fieldset class="modes">
-          <legend class="visually-hidden">Coordination mode</legend>
-          <label>
-            <input type="radio" name="mode" value="two_phase_commit" checked />
-            Two-Phase Commit (2PC)
-          </label>
-          <label>
-            <input type="radio" name="mode" value="saga" />
-            Saga
-          </label>
-        </fieldset>
-      </section>
+        <aside class="col-side">
+          <section id="progress" class="panel" aria-labelledby="progress-heading" hidden>
+            <div class="panel-head">
+              <h2 id="progress-heading">Redemption</h2>
+              <p aria-live="polite" class="status-line">
+                <span id="status" class="status">…</span>
+                <span id="mode-label" class="muted"></span>
+              </p>
+            </div>
+            <p class="txid"><span class="muted">Transaction</span> <code id="transaction"></code></p>
+            <p id="notice" class="notice" role="status" hidden></p>
+            <button id="check-now" type="button" class="secondary" hidden>Check now</button>
+            <h3>Timeline</h3>
+            <ol id="timeline" class="timeline"></ol>
+          </section>
 
-      <section id="catalog" aria-labelledby="rewards-heading" hidden>
-        <h2 id="rewards-heading">Rewards</h2>
-        <div class="table-scroll">
-          <table>
-            <thead>
-              <tr><th>Reward</th><th>Points</th><th>In stock</th><th>Quantity</th><th></th></tr>
-            </thead>
-            <tbody id="rewards"></tbody>
-          </table>
-        </div>
-      </section>
+          <section class="panel empty-tx" aria-hidden="true">
+            <h2>Redemption</h2>
+            <p class="muted">Choose a protocol and redeem a reward. Each state change the Coordinator records will appear here as it happens.</p>
+          </section>
 
-      <section id="progress" aria-labelledby="progress-heading" hidden>
-        <h2 id="progress-heading">Redemption</h2>
-        <p aria-live="polite">
-          <span id="status" class="status">…</span>
-          <span id="mode-label" class="muted"></span>
-        </p>
-        <p class="muted">Transaction <code id="transaction"></code></p>
-        <p id="notice" class="notice" role="status" hidden></p>
-        <button id="check-now" type="button" class="secondary" hidden>Check now</button>
-        <h3>Timeline</h3>
-        <ol id="timeline" class="timeline"></ol>
-      </section>
-
-      <section id="history" aria-labelledby="history-heading" hidden>
-        <h2 id="history-heading">Your redemptions</h2>
-        <ul id="mine" class="mine"></ul>
-      </section>
+          <section id="history" class="panel" aria-labelledby="history-heading" hidden>
+            <h2 id="history-heading">Your redemptions</h2>
+            <ul id="mine" class="mine"></ul>
+          </section>
+        </aside>
+      </div>
     </main>
 
     <script type="module" src="/static/demo.js"></script>
