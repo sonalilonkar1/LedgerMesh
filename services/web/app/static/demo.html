@@ -4,13 +4,16 @@
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
     <title>LedgerMesh guest demo</title>
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+    <link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500&family=IBM+Plex+Sans:wght@400;500;600;700&display=swap" rel="stylesheet" />
     <link rel="stylesheet" href="/static/styles.css" />
   </head>
   <body class="app">
     <nav class="topbar" aria-label="Main">
       <div class="topbar-inner">
         <a class="brand" href="/" aria-label="LedgerMesh home">
-          <span class="brand-mark" aria-hidden="true"></span>
+          <svg class="logo" viewBox="0 0 24 24" aria-hidden="true"><rect width="24" height="24" rx="6" fill="currentColor"/><path d="M7 7H17V17H7Z M7 7L17 17" fill="none" stroke="#fff" stroke-width="1.5" opacity=".75"/><g fill="#fff"><circle cx="7" cy="7" r="2.3"/><circle cx="17" cy="7" r="2.3"/><circle cx="17" cy="17" r="2.3"/><circle cx="7" cy="17" r="2.3"/></g></svg>
           LedgerMesh
         </a>
         <div class="topnav">
@@ -22,6 +25,7 @@
       </div>
     </nav>
 
+    <div class="head-band">
     <header class="page-head">
       <div>
         <p class="breadcrumb"><a href="/">LedgerMesh</a> / Guest demo</p>
@@ -29,6 +33,7 @@
         <p class="subtitle">Redeem a reward with Two-Phase Commit or a Saga, and watch it happen.</p>
       </div>
     </header>
+    </div>
 
     <main class="workspace">
       <div id="error" class="error" role="alert" hidden></div>

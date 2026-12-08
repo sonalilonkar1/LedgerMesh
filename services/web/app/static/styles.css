@@ -362,3 +362,129 @@ body:not(.landing):not(.app) > main > section { border: 1px solid var(--line); b
   table.rewards td:nth-child(4) { grid-column: 1; }
   table.rewards td:nth-child(5) { grid-column: 2; grid-row: 3; width: auto; }
 }
+
+/* Brand identity: ledger green, the mesh mark, IBM Plex, ruled ledger lines.
+   2PC is always green, Saga is always copper. */
+:root {
+  --font: "IBM Plex Sans", -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Arial, sans-serif;
+  --mono: "IBM Plex Mono", ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  --brand: #0b6b4f;
+  --brand-hover: #085a42;
+  --brand-deep: #072a20;
+  --brand-soft: #e7f3ee;
+  --brand-line: #b7dccb;
+  --saga: #b4531a;
+  --saga-soft: #fbefe6;
+  --accent: var(--brand);
+  --accent-hover: var(--brand-hover);
+  --accent-soft: var(--brand-soft);
+  --bg-subtle: #f7f8f6;
+  --line: #e3e6e1;
+  --line-strong: #cfd5ce;
+  --ink: #0f1a15;
+  --ink-2: #39443e;
+  --muted: #6a756f;
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    --brand: #3fbf8f;
+    --brand-hover: #63d1a6;
+    --brand-deep: #06201a;
+    --brand-soft: #0f2a21;
+    --brand-line: #1f4d3c;
+    --saga: #f08c4e;
+    --saga-soft: #2e1a0e;
+    --bg-subtle: #111614;
+    --line: #232a26;
+    --line-strong: #34403a;
+    --ink: #eef3f0;
+    --ink-2: #c6cfca;
+    --muted: #8d9993;
+  }
+}
+
+body { font-size: 15px; }
+h1, h2, h3 { font-weight: 600; letter-spacing: -0.01em; }
+.logo { width: 22px; height: 22px; color: var(--brand); flex: none; }
+.brand { gap: 10px; font-size: 16px; }
+
+button, .button { background: var(--brand); border-color: var(--brand); border-radius: 6px; }
+button:hover, .button:hover { background: var(--brand-hover); border-color: var(--brand-hover); opacity: 1; }
+button.secondary, .button.secondary { color: var(--ink); background: var(--surface); border-color: var(--line-strong); }
+button.secondary:hover, .button.secondary:hover { background: var(--bg-subtle); border-color: var(--line-strong); }
+button.link, button.link:hover { background: none; border: 0; color: var(--brand); }
+
+/* Landing hero: deep green band with ruled ledger lines */
+.hero-band {
+  background-color: var(--brand-deep);
+  background-image:
+    repeating-linear-gradient(to bottom, transparent 0 31px, rgba(255, 255, 255, 0.055) 31px 32px);
+  color: #e9f2ee;
+  border-bottom: 1px solid var(--line);
+}
+.hero-band .hero { padding-top: 80px; padding-bottom: 80px; }
+.hero-band h1 { color: #ffffff; max-width: 18ch; }
+.hero-band .kicker { color: #8fd4b6; font-weight: 500; }
+.hero-band .lead { color: #c3d6cd; }
+.hero-band .fineprint { color: #8aa398; }
+.hero-band .button { background: #ffffff; border-color: #ffffff; color: var(--brand-deep); font-weight: 600; }
+.hero-band .button:hover { background: #e7f3ee; border-color: #e7f3ee; }
+.hero-band .button.secondary { background: transparent; color: #ffffff; border-color: rgba(255, 255, 255, 0.32); font-weight: 500; }
+.hero-band .button.secondary:hover { background: rgba(255, 255, 255, 0.08); }
+.hero-band .preview { background: #ffffff; color: #0f1a15; border-color: transparent; box-shadow: 0 24px 48px -24px rgba(0, 0, 0, 0.55); }
+.hero-band .preview .muted { color: #6a756f; }
+.hero-band .preview strong { color: #0f1a15; }
+.hero-band .preview dt { color: #6a756f; }
+.preview-head { padding-bottom: 2px; }
+.preview-title { display: inline-flex; align-items: center; gap: 8px; }
+.preview-title::before { content: "2PC"; font: 600 11px/1 var(--mono); color: #fff; background: #0b6b4f; padding: 4px 6px; border-radius: 4px; }
+
+.block-head h2, .cta h2 { font-weight: 600; }
+.services { border-color: var(--line); }
+.services li { border-top: 3px solid transparent; }
+.services li:nth-child(1) { border-top-color: var(--brand); }
+.services li:nth-child(2), .services li:nth-child(3) { border-top-color: var(--brand-line); }
+.services li:nth-child(4) { border-top-color: var(--line-strong); }
+.services .svc::before { color: var(--brand); font-family: var(--mono); }
+
+.compare thead th:nth-child(2) { color: var(--brand); box-shadow: inset 0 3px 0 var(--brand); }
+.compare thead th:nth-child(3) { color: var(--saga); box-shadow: inset 0 3px 0 var(--saga); }
+
+.stats dd { color: var(--brand); }
+.stats dd.vs { color: var(--saga); }
+.stats dd span { color: var(--muted); }
+.stats > div:last-child dd { color: var(--ink); }
+.stats > div:last-child dd.vs { color: var(--ink-2); }
+
+.features li { padding-left: 14px; border-left: 2px solid var(--brand-line); }
+
+.cta { background: var(--brand-soft); border-color: var(--brand-line); }
+.footer .logo { width: 18px; height: 18px; }
+
+/* Demo page: light green head band with the same ruled lines */
+.head-band {
+  background-color: var(--brand-soft);
+  background-image: repeating-linear-gradient(to bottom, transparent 0 31px, color-mix(in srgb, var(--brand) 9%, transparent) 31px 32px);
+  border-bottom: 1px solid var(--brand-line);
+  margin-bottom: 24px;
+}
+.head-band .page-head { padding-bottom: 28px; }
+.head-band .breadcrumb a { color: var(--brand); }
+.env-tag { color: var(--brand); border-color: var(--brand-line); background: var(--brand-soft); font-weight: 500; }
+
+.kpis .balance-big strong { color: var(--brand); }
+
+.modes label:has(input[value="two_phase_commit"]:checked) { border-color: var(--brand); box-shadow: inset 0 0 0 1px var(--brand); background: var(--brand-soft); }
+.modes label:has(input[value="saga"]:checked) { border-color: var(--saga); box-shadow: inset 0 0 0 1px var(--saga); background: var(--saga-soft); }
+.modes input[value="two_phase_commit"] { accent-color: var(--brand); }
+.modes input[value="saga"] { accent-color: var(--saga); }
+
+table.data th { background: var(--bg-subtle); }
+.rewards td:nth-child(3) { color: var(--brand); }
+.rewards td:last-child button { background: var(--brand); border-color: var(--brand); }
+
+.status.success { color: var(--brand); background: var(--brand-soft); border-color: var(--brand-line); }
+.timeline li.success::before { background: var(--brand); border-color: var(--brand); }
+.timeline li.success strong { color: var(--brand); }
+#progress { border-top: 3px solid var(--brand); }
+.txid { background: var(--bg-subtle); }
