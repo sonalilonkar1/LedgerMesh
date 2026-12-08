@@ -39,11 +39,17 @@
           <legend class="visually-hidden">Coordination mode</legend>
           <label>
             <input type="radio" name="mode" value="two_phase_commit" checked />
-            Two-Phase Commit (2PC)
+            <span class="mode-text">
+              Two-Phase Commit (2PC)
+              <span class="mode-desc">Prepare both services, then commit or abort together.</span>
+            </span>
           </label>
           <label>
             <input type="radio" name="mode" value="saga" />
-            Saga
+            <span class="mode-text">
+              Saga
+              <span class="mode-desc">Commit step by step, compensate on failure.</span>
+            </span>
           </label>
         </fieldset>
       </section>
