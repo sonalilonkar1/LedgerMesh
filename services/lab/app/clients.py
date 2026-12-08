@@ -170,15 +170,17 @@ class CoordinatorPool:
         return leaders[0] if len(leaders) == 1 else None
 
     def step_down(self, name: str, hold_seconds: int) -> dict[str, Any]:
-        if not self.operator_token:
-            raise UpstreamError("the lab has no operator token, so it cannot ask for a step-down")
+        # Outside local/test the Coordinator's /internal routes need the
+        # operator token (a 404 without it); locally they are open.
+        headers = {OPERATOR_TOKEN_HEADER: self.operator_token} if self.operator_token else {}
         response = self.node(name).client.post(
             "/internal/v1/leadership/step-down",
             json={"hold_seconds": hold_seconds},
-            headers={OPERATOR_TOKEN_HEADER: self.operator_token},
+            headers=headers,
         )
         if response.status_code != 200:
-            raise UpstreamError(f"{name} refused the step-down: {response.status_code}")
+            hint = " (is LEDGERMESH_OPERATOR_TOKEN set?)" if response.status_code == 404 else ""
+            raise UpstreamError(f"{name} refused the step-down: {response.status_code}{hint}")
         return response.json()
 
 

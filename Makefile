@@ -1,4 +1,4 @@
-.PHONY: install format lint test check contracts-check contracts-compat run-coordinator run-coordinator-saga run-wallet run-wallet-saga run-catalog run-catalog-saga run-ledger run-audit-consumer infra-up infra-status infra-smoke infra-logs infra-down infra-reset db-upgrade db-downgrade db-reset db-test test-2pc test-2pc-integration db-seed db-baseline db-prepared-list db-prepared-clean images-build images-check staging-images-local staging-local-env staging-local-up staging-local-verify staging-local-logs staging-local-down staging-local-reset staging-provision-dry-run metrics-invariants metrics-ops alerts-check staging-monitoring-sync metrics-open etcd-smoke etcd-minority-smoke k8s-up k8s-smoke k8s-down experiment-matrix security-scan security-deps security-secrets security-images run-identity identity-e2e mail-ui staging-local-deploy staging-local-promote staging-local-rollback staging-local-status staging-local-fixtures hosted-smoke
+.PHONY: install format lint test check contracts-check contracts-compat run-coordinator run-coordinator-saga run-lab run-wallet run-wallet-saga run-catalog run-catalog-saga run-ledger run-audit-consumer infra-up infra-status infra-smoke infra-logs infra-down infra-reset db-upgrade db-downgrade db-reset db-test test-2pc test-2pc-integration db-seed db-baseline db-prepared-list db-prepared-clean images-build images-check staging-images-local staging-local-env staging-local-up staging-local-verify staging-local-logs staging-local-down staging-local-reset staging-provision-dry-run metrics-invariants metrics-ops alerts-check staging-monitoring-sync metrics-open etcd-smoke etcd-minority-smoke k8s-up k8s-smoke k8s-down experiment-matrix security-scan security-deps security-secrets security-images run-identity identity-e2e mail-ui staging-local-deploy staging-local-promote staging-local-rollback staging-local-status staging-local-fixtures hosted-smoke
 
 COMPOSE_FILE ?= infra/compose.yaml
 COMPOSE := docker compose -f $(COMPOSE_FILE)
@@ -50,6 +50,18 @@ REQUIRE_LOCAL = @case "$${LEDGERMESH_ENV:-local}" in local|test) ;; \
 run-coordinator:
 	$(REQUIRE_LOCAL)
 	$(LOCAL_ENV) uv run uvicorn services.coordinator.app.main:app --reload --port 8000
+
+# LM-058: the failure scenario lab against the local stack. Both Coordinators
+# need `--profile leadership-demo`; the Saga workers and `make
+# metrics-invariants` should be running. Point a local web app at it with
+# LAB_URL=http://localhost:8090.
+run-lab:
+	$(REQUIRE_LOCAL)
+	$(LOCAL_ENV) KAFKA_BOOTSTRAP_SERVERS=$${KAFKA_BOOTSTRAP_SERVERS:-localhost:29092} \
+	  LAB_COORDINATOR_URLS=$${LAB_COORDINATOR_URLS:-coordinator=http://localhost:8000,coordinator-b=http://localhost:8004} \
+	  WALLET_URL=$${WALLET_URL:-http://localhost:8001} CATALOG_URL=$${CATALOG_URL:-http://localhost:8002} \
+	  LAB_INVARIANTS_URL=$${LAB_INVARIANTS_URL:-http://localhost:9105/metrics} \
+	  uv run uvicorn services.lab.app.main:app --port 8090
 
 run-coordinator-saga:
 	$(REQUIRE_LOCAL)

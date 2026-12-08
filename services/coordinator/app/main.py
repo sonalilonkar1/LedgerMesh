@@ -21,6 +21,7 @@ from ledgermesh_messaging.safeguards import (
     install_safeguards,
     restricted_access_allowed,
 )
+from pydantic import BaseModel, ConfigDict, Field
 
 from services.coordinator.app.errors import CoordinatorError
 from services.coordinator.app.leadership import (
@@ -203,6 +204,51 @@ async def coordinator_error_handler(_request: Request, error: CoordinatorError) 
 @app.get("/health", tags=["health"])
 async def health() -> dict[str, str]:
     return {"status": "ok", "service": SERVICE_NAME}
+
+
+@app.get("/leadership", tags=["health"])
+def leadership_status(leadership: CoordinatorLeadershipDependency) -> JSONResponse:
+    """Whether this Coordinator is the leader: 200 if it is, 503 if not (LM-058).
+
+    The gateway health-checks this path to send traffic only to the leader, and
+    the failure scenario lab reads the fencing token from it. With leadership
+    disabled there is a single Coordinator, which always leads with token 0.
+    """
+    if not leadership_enabled():
+        return JSONResponse({"enabled": False, "leader": True, "fencing_token": 0})
+    leader = leadership.is_leader
+    token = leadership.fencing_token if leader else None
+    return JSONResponse(
+        {"enabled": True, "leader": leader, "fencing_token": token},
+        status_code=status.HTTP_200_OK if leader else status.HTTP_503_SERVICE_UNAVAILABLE,
+    )
+
+
+class StepDownRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    # Bounded so a step-down can never keep a member out of the election for long.
+    hold_seconds: int = Field(ge=1, le=60)
+
+
+@app.post("/internal/v1/leadership/step-down", tags=["internal"])
+def step_down(
+    request: StepDownRequest,
+    _internal: InternalRouteDependency,
+    leadership: CoordinatorLeadershipDependency,
+) -> dict[str, object]:
+    """Hand leadership to a follower on purpose (operator only, LM-058).
+
+    The leader revokes its etcd lease and stays out of the election for
+    ``hold_seconds``, so a follower takes over with a larger fencing token.
+    Used by the failure scenario lab; closed without the operator token.
+    """
+    if not leadership_enabled():
+        raise HTTPException(status.HTTP_409_CONFLICT, "Leadership is not enabled.")
+    if not leadership.is_leader:
+        raise HTTPException(status.HTTP_409_CONFLICT, "This Coordinator is not the leader.")
+    token = leadership.step_down(request.hold_seconds)
+    return {"stepped_down": True, "fencing_token": token, "hold_seconds": request.hold_seconds}
 
 
 @app.post(
