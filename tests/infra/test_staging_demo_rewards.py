@@ -84,9 +84,11 @@ def test_demo_rewards_are_affordable_and_clearly_named():
         "demo-movie",
         "demo-book",
         "demo-earbuds",
+        "lab-sticker",
+        "lab-headphones",
     }
     for reward in demo.REWARDS:
-        assert re.fullmatch(r"demo-[a-z]+", reward.reward_id)
+        assert re.fullmatch(r"(demo|lab)-[a-z]+", reward.reward_id)
         # A guest starts with 1,000 points (services/wallet/app/service.py).
         assert 1 <= reward.point_cost <= 1_000
 
@@ -140,3 +142,14 @@ def test_stack_creates_them_on_every_bring_up():
     up = text[text.index("\n  up)") : text.index("\n  migrate)")]
     assert up.index("GATEWAY_TIER") < up.index("create_demo_rewards") < up.index("WORKERS")
     assert 'compose exec -T catalog python - <"$SCRIPT_DIR/demo_rewards.py"' in text
+
+
+def test_lab_rewards_match_the_failure_lab_scenarios():
+    # LM-058: services/lab/app/scenarios.py judges runs by these prices. A
+    # 1,000-point lab wallet can afford one 600-point item, never two.
+    from services.lab.app import registry, scenarios
+
+    costs = {r.reward_id: r.point_cost for r in demo.REWARDS}
+    assert costs[registry.STICKER] == scenarios.STICKER_POINTS
+    assert costs[registry.HEADPHONES] == scenarios.HEADPHONES_POINTS
+    assert scenarios.STARTING_POINTS // costs[registry.HEADPHONES] == 1
