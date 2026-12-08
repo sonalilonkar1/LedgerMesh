@@ -187,3 +187,52 @@ def test_prometheus_exposition_contains_leader_and_quorum_gauges(
 def test_invalid_lease_timing_is_rejected(ttl: int, renewal: float) -> None:
     with pytest.raises(ValueError, match="lease TTL"):
         EtcdLeadership("http://etcd:2379", ttl_seconds=ttl, renew_interval_seconds=renewal)
+
+
+def test_step_down_hands_leadership_to_a_follower(state: FakeEtcdState) -> None:
+    # LM-058: the lab asks the leader to step aside; the follower takes over
+    # with a larger fencing token while the old leader is held out.
+    first = new_manager(state, "coordinator-a")
+    first.start()
+    assert wait_for(lambda: first.is_leader)
+    second = new_manager(state, "coordinator-b")
+    second.start()
+    try:
+        old_token = first.fencing_token
+        assert first.step_down(hold_seconds=5) == old_token
+        # The fake client cannot revoke through etcd3gw (see above): model it.
+        with state.lock:
+            state.value = None
+            state.lease_id = None
+
+        assert not first.is_leader
+        assert first.fencing_token is None
+        assert first.holding
+        assert wait_for(lambda: second.is_leader)
+        assert second.fencing_token > old_token
+        time.sleep(0.2)  # several election rounds: the held member stays out
+        assert not first.is_leader
+    finally:
+        first.stop()
+        second.stop()
+
+
+def test_member_rejoins_the_election_after_the_hold(state: FakeEtcdState) -> None:
+    manager = new_manager(state, "coordinator-a")
+    manager.start()
+    try:
+        assert wait_for(lambda: manager.is_leader)
+        manager.step_down(hold_seconds=0.2)
+        with state.lock:
+            state.value = None
+            state.lease_id = None
+        assert not manager.is_leader
+        assert wait_for(lambda: manager.is_leader, timeout=2.0)
+        assert not manager.holding
+    finally:
+        manager.stop()
+
+
+def test_step_down_needs_a_positive_hold(state: FakeEtcdState) -> None:
+    with pytest.raises(ValueError):
+        new_manager(state, "coordinator-a").step_down(0)

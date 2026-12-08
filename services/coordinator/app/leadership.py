@@ -5,6 +5,7 @@ from __future__ import annotations
 import logging
 import os
 import threading
+import time
 import uuid
 from collections.abc import Callable
 from urllib.parse import urlparse
@@ -98,6 +99,8 @@ class EtcdLeadership:
         # etcd's create_revision is cluster-wide and strictly increases each
         # time the leased leader key is recreated, making it a fencing token.
         self._fencing_token: int | None = None
+        # Until this monotonic time, the member stays out of the election (step_down).
+        self._hold_until = 0.0
         self._thread: threading.Thread | None = None
 
     def _make_client(self, endpoint: str, client_factory: Callable) -> object:
@@ -161,10 +164,35 @@ class EtcdLeadership:
             if session is not None:
                 session.close()
 
+    def step_down(self, hold_seconds: float) -> int | None:
+        """Give up leadership now and stay out of the election for ``hold_seconds``.
+
+        Used by the failure scenario lab (LM-058) to hand leadership to a
+        follower on purpose. The lease is revoked, so the leader key disappears
+        at once and a follower can take over with a larger fencing token; until
+        the hold ends this member does not try to acquire the lease again.
+        Returns the fencing token this member held, or None if it was not the leader.
+        """
+        if hold_seconds <= 0:
+            raise ValueError("hold_seconds must be positive")
+        with self._lock:
+            token = self._fencing_token if self._leader.is_set() else None
+            self._hold_until = time.monotonic() + hold_seconds
+        self._set_leader(False, "stepped down on request")
+        self._release()
+        return token
+
+    @property
+    def holding(self) -> bool:
+        """Whether a step-down is keeping this member out of the election."""
+        with self._lock:
+            return time.monotonic() < self._hold_until
+
     def _run(self) -> None:
         while not self._stop.is_set():
             if self._lease_id is None:
-                self._acquire()
+                if not self.holding:
+                    self._acquire()
             else:
                 self._renew()
             self._stop.wait(self.renew_interval_seconds)
