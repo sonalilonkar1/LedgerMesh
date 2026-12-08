@@ -130,3 +130,33 @@ def test_service_starts_with_a_local_configuration():
 
     with TestClient(app) as client:
         assert client.get("/health").status_code == 200
+
+
+STAGING_DEMO_INBOX = {
+    "LEDGERMESH_ENV": "staging",
+    "IDENTITY_LOGIN_LINK_URL": "https://ledgermesh.example.com/auth/verify",
+    "IDENTITY_SMTP_DEMO_INBOX": "true",
+}
+
+
+def test_staging_may_send_plain_smtp_to_the_demo_inbox():
+    settings = IdentitySettings.from_env(STAGING_DEMO_INBOX)
+
+    assert settings.smtp_demo_inbox
+    assert not (settings.smtp_starttls or settings.smtp_ssl)
+    assert settings.secure_cookies
+
+
+@pytest.mark.parametrize("environment", ["production", "", "prod"])
+def test_the_demo_inbox_is_refused_outside_staging(environment):
+    environ = {**STAGING_DEMO_INBOX, "LEDGERMESH_ENV": environment}
+
+    with pytest.raises(SettingsError, match="DEMO_INBOX"):
+        IdentitySettings.from_env(environ)
+
+
+def test_the_demo_inbox_does_not_allow_a_plain_http_link():
+    environ = {**STAGING_DEMO_INBOX, "IDENTITY_LOGIN_LINK_URL": "http://x.example/auth/verify"}
+
+    with pytest.raises(SettingsError, match="https"):
+        IdentitySettings.from_env(environ)
