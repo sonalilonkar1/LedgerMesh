@@ -54,6 +54,23 @@ def test_defaults():
     assert settings.timeout_seconds == 300 and settings.wait_seconds == 120
     assert settings.closed_ports == DEFAULT_CLOSED_PORTS
     assert {5432, 9092, 19092, 29092, 2019, 8000, 22} <= set(settings.closed_ports)
+    # Grafana, Jaeger (UI, OTLP, admin) and Prometheus are reachable only via Caddy.
+    assert {3000, 16686, 4317, 4318, 14269, 9090} <= set(settings.closed_ports)
+    assert settings.viewer_password is None
+
+
+def test_the_viewer_password_is_optional_and_never_shown(tmp_path):
+    password = "viewer-test-password-0123"  # gitleaks:allow
+    settings = load_settings(
+        {
+            **BASE,
+            "LEDGERMESH_HOSTED_VIEWER_PASSWORD": password,
+            "LEDGERMESH_HOSTED_ARTIFACTS": str(tmp_path),
+        }
+    )
+    assert settings.viewer_password == password
+    assert password not in repr(settings)
+    assert password not in Diagnostics(settings).write().read_text()
 
 
 @pytest.mark.parametrize(

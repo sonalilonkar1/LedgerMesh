@@ -1,7 +1,8 @@
 """The staging monitoring mirror matches its sources (LM-053).
 
-The staging deploy downloads only infra/staging, so the alert rules and the
-exporters are copied under infra/staging/monitoring. `make staging-monitoring-sync`
+The staging deploy downloads only infra/staging, so the alert rules, the
+exporters and the Grafana provisioning and dashboards are copied under
+infra/staging/monitoring. `make staging-monitoring-sync`
 refreshes the copies; this test fails when one is stale.
 """
 
@@ -20,7 +21,20 @@ PAIRS = {
     "infra/scripts/ops_exporter.py": "mirror/infra/scripts/ops_exporter.py",
     "infra/scripts/invariant_exporter.py": "mirror/infra/scripts/invariant_exporter.py",
     "tests/integration/invariants.py": "mirror/tests/integration/invariants.py",
+    "infra/grafana/provisioning/dashboards/ledgermesh.yml": (
+        "grafana/provisioning/dashboards/ledgermesh.yml"
+    ),
+    "infra/grafana/provisioning/datasources/prometheus.yml": (
+        "grafana/provisioning/datasources/prometheus.yml"
+    ),
+    "infra/grafana/dashboards/ledgermesh-comparison.json": (
+        "grafana/dashboards/ledgermesh-comparison.json"
+    ),
 }
+
+# Written for staging, not copies: its own Prometheus config and the Jaeger
+# datasource (Jaeger is served under /jaeger there).
+STAGING_ONLY = {"prometheus.yml", "grafana/provisioning/datasources/jaeger.yml"}
 
 
 @pytest.mark.parametrize(("source", "copy"), PAIRS.items())
@@ -34,6 +48,6 @@ def test_nothing_else_is_mirrored_by_accident():
     mirrored = {
         str(path.relative_to(MIRROR))
         for path in MIRROR.rglob("*")
-        if path.is_file() and path.name != "prometheus.yml" and "__pycache__" not in path.parts
-    }
+        if path.is_file() and "__pycache__" not in path.parts
+    } - STAGING_ONLY
     assert mirrored == set(PAIRS.values())

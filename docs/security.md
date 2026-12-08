@@ -68,6 +68,15 @@ routes, and these are not on it.
 | Audit Ledger | `POST /v1/audit-events` | internal service API (the ledger consumes Kafka) | network placement |
 | Audit Ledger | `GET /v1/transactions/{id}/events` | operator read | network placement |
 
+On staging the gateway also serves Grafana (`/grafana/`) and Jaeger (`/jaeger/`), and
+only behind one Caddy `basic_auth` viewer login: without it they answer 401. The login
+is a bcrypt hash in the Secret Manager secret `ledgermesh-staging-viewer-password-hash`,
+rendered into the root-only env file at deploy time and never readable by the deploy
+identity. Caddy does not forward the credentials. Grafana trusts only the user Caddy
+authenticated (`auth.proxy`) and makes it a Viewer; anonymous access, its login form,
+sign up and the admin account are off. Rotate the password by adding a secret version
+and redeploying ([staging §18](deployment/staging.md#18-grafana-and-jaeger)).
+
 There are no HTTP failure-injection endpoints. Fault injection (LM-035) stops, pauses and
 kills containers from outside, and only against the local Compose stack.
 

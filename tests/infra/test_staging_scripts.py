@@ -33,10 +33,17 @@ PASSWORDS = {
 }
 SHA = "0123456789abcdef0123456789abcdef01234567"
 SESSION_SECRET = "web-session-test-secret-0123456789abcdef"
+# bcrypt of a throwaway test password (htpasswd -nbB), for the viewer login.
+VIEWER_HASH = "$2y$10$TLydLC95C.aNo8U3aXRFGOh/sxd1Ods1.dtIRRvdSv1eTrEutHV4C"  # gitleaks:allow
 
 
 def write_env(path: Path, **overrides: str) -> Path:
-    values = {"LEDGERMESH_SITE_ADDRESS": "localhost", "LEDGERMESH_TLS": "internal", **PASSWORDS}
+    values = {
+        "LEDGERMESH_SITE_ADDRESS": "localhost",
+        "LEDGERMESH_TLS": "internal",
+        **PASSWORDS,
+        "LEDGERMESH_VIEWER_PASSWORD_HASH": VIEWER_HASH,
+    }
     values.update(overrides)
     path.write_text("".join(f"{key}={value}\n" for key, value in values.items()))
     path.chmod(0o600)
@@ -80,6 +87,8 @@ def test_render_from_file_writes_a_private_file_and_prints_no_values(tmp_path):
         "LEDGERMESH_SITE_ADDRESS": "localhost",
         "LEDGERMESH_TLS": "internal",
         **PASSWORDS,
+        # Single-quoted: Docker Compose would otherwise expand the `$` in it.
+        "LEDGERMESH_VIEWER_PASSWORD_HASH": f"'{VIEWER_HASH}'",
     }
     for value in (*PASSWORDS.values(), secret):
         assert value not in result.stdout + result.stderr
@@ -137,6 +146,9 @@ def test_the_local_example_renders(tmp_path):
         ({"LEDGERMESH_TLS": "not-an-email"}, "LEDGERMESH_TLS"),
         ({"LEDGERMESH_SITE_ADDRESS": "bad host"}, "LEDGERMESH_SITE_ADDRESS"),
         ({"WEB_SESSION_SECRET": "too-short"}, "WEB_SESSION_SECRET"),
+        ({"LEDGERMESH_VIEWER_PASSWORD_HASH": ""}, "LEDGERMESH_VIEWER_PASSWORD_HASH"),
+        ({"LEDGERMESH_VIEWER_PASSWORD_HASH": "plain-password"}, "bcrypt"),
+        ({"LEDGERMESH_VIEWER_PASSWORD_HASH": VIEWER_HASH[:-1]}, "bcrypt"),
         ({"UNEXPECTED": "x"}, "unexpected key"),
     ],
 )
@@ -156,6 +168,7 @@ def test_render_from_gcp_reads_each_secret_and_the_metadata(tmp_path):
     bin_dir.mkdir()
     log = tmp_path / "calls.log"
     secrets = {f"ledgermesh-staging-{k.lower().replace('_', '-')}": v for k, v in PASSWORDS.items()}
+    secrets["ledgermesh-staging-viewer-password-hash"] = VIEWER_HASH
     install(
         bin_dir / "gcloud",
         f"""#!{sys.executable}
@@ -192,6 +205,7 @@ print({{"ledgermesh-site-address": "34-105-1-2.sslip.io",
     for key, value in PASSWORDS.items():
         assert f"{key}={value}\n" in text  # trailing newline from gcloud stripped
     assert re.search(r"^WEB_SESSION_SECRET=[0-9a-f]{64}$", text, re.MULTILINE)
+    assert f"LEDGERMESH_VIEWER_PASSWORD_HASH='{VIEWER_HASH}'\n" in text
     calls = [json.loads(line) for line in log.read_text().splitlines()]
     # The optional alert SMTP secret is also tried; it is absent here.
     read = [a for call in calls for a in call if a.startswith("--secret=")]
@@ -258,7 +272,12 @@ def stack(tmp_path):
     bin_dir = tmp_path / "bin"
     bin_dir.mkdir()
     install(bin_dir / "docker", FAKE_DOCKER)
-    env_file = write_env(tmp_path / "staging.env", WEB_SESSION_SECRET=SESSION_SECRET)
+    # As render-env.sh writes it: the viewer hash single-quoted.
+    env_file = write_env(
+        tmp_path / "staging.env",
+        WEB_SESSION_SECRET=SESSION_SECRET,
+        LEDGERMESH_VIEWER_PASSWORD_HASH=f"'{VIEWER_HASH}'",
+    )
     data_dir = tmp_path / "data"
 
     def call(
@@ -280,7 +299,13 @@ def stack(tmp_path):
             *args,
             env={
                 "PATH": f"{bin_dir}{os.pathsep}{os.environ['PATH']}",
-                "FAKE_PASSWORDS": json.dumps({**PASSWORDS, "WEB_SESSION_SECRET": SESSION_SECRET}),
+                "FAKE_PASSWORDS": json.dumps(
+                    {
+                        **PASSWORDS,
+                        "WEB_SESSION_SECRET": SESSION_SECRET,
+                        "LEDGERMESH_VIEWER_PASSWORD_HASH": VIEWER_HASH,
+                    }
+                ),
                 "FAKE_BINDINGS": json.dumps(bindings or {}),
                 **fake,
             },
@@ -304,7 +329,7 @@ def test_collect_logs_redacts_every_password(stack, tmp_path):
         "ps.txt",
     }
     assert "[REDACTED]" in contents
-    for value in (*PASSWORDS.values(), SESSION_SECRET):
+    for value in (*PASSWORDS.values(), SESSION_SECRET, VIEWER_HASH):
         assert value not in contents
 
 
@@ -419,7 +444,13 @@ def test_stack_waits_on_every_health_checked_service_and_starts_the_workers():
     services = yaml.safe_load((STAGING / "compose.yaml").read_text())["services"]
     unchecked = {n for n, s in services.items() if s.get("healthcheck") == {"disable": True}}
     assert array("WORKERS") | array("EXPORTERS") == unchecked
-    waited = array("DATA_TIER") | array("GATEWAY_TIER") | array("MONITORING_TIER")
+    waited = (
+        array("DATA_TIER")
+        | array("TRACING_TIER")
+        | array("GATEWAY_TIER")
+        | array("MONITORING_TIER")
+        | array("DASHBOARD_TIER")
+    )
     assert waited == set(services) - unchecked
 
 
@@ -509,6 +540,7 @@ WALLET_DB_PASSWORD=bbbbbbbbbbbbbbbb-wallet
 CATALOG_DB_PASSWORD=cccccccccccccccc-catalog
 AUDIT_LEDGER_DB_PASSWORD=dddddddddddddddd-audit
 """
+ALERT_FILE += f"LEDGERMESH_VIEWER_PASSWORD_HASH={VIEWER_HASH}\n"
 ALERT_SETTINGS = {
     "ALERT_SMTP_SMARTHOST": "smtp.example.com:587",
     "ALERT_SMTP_USERNAME": "apikey",

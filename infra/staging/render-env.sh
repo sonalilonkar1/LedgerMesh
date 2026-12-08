@@ -5,8 +5,9 @@
 #                 [--secret-prefix <prefix>]
 #
 # --source gcp (default, on the VM)
-#     Reads the four database passwords from Secret Manager with the VM's
-#     service account (gcloud uses the metadata server credentials), and the
+#     Reads the four database passwords and the viewer password hash from
+#     Secret Manager with the VM's service account (gcloud uses the metadata
+#     server credentials), and the
 #     non-secret site address and ACME email from instance metadata
 #     (ledgermesh-site-address, ledgermesh-acme-email) set by provision.sh.
 # --source file:<path> (local validation)
@@ -17,6 +18,11 @@
 # metadata (ledgermesh-alert-*), and ALERT_SMTP_PASSWORD from the secret
 # <prefix>-alert-smtp-password. When any is absent none of them is written and
 # stack.sh renders a configuration that sends nothing (and says so).
+#
+# LEDGERMESH_VIEWER_PASSWORD_HASH is the bcrypt hash of the one viewer login
+# for /grafana/ and /jaeger/ (secret <prefix>-viewer-password-hash; Caddy's
+# basic_auth checks it). It is required. Bcrypt hashes contain `$`, so it is
+# written single-quoted: Docker Compose reads single-quoted values literally.
 #
 # WEB_SESSION_SECRET signs the guest demo's session cookies (LM-051). It is not
 # a cloud secret: it is generated on the machine the first time and kept from
@@ -45,6 +51,7 @@ secret_suffix() {
     WALLET_DB_PASSWORD) echo "wallet-db-password" ;;
     CATALOG_DB_PASSWORD) echo "catalog-db-password" ;;
     AUDIT_LEDGER_DB_PASSWORD) echo "audit-ledger-db-password" ;;
+    LEDGERMESH_VIEWER_PASSWORD_HASH) echo "viewer-password-hash" ;;
     *) return 1 ;;
   esac
 }
@@ -67,7 +74,7 @@ die() {
 }
 
 usage() {
-  sed -n '2,25p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'
+  sed -n '2,31p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'
 }
 
 while [[ $# -gt 0 ]]; do
@@ -84,6 +91,8 @@ done
 # Passwords are embedded in DATABASE_URL, so only URL-safe characters.
 valid_password() { [[ "$1" =~ ^[A-Za-z0-9._~-]{16,128}$ ]]; }
 valid_site() { [[ "$1" =~ ^[A-Za-z0-9]([A-Za-z0-9.-]{0,251}[A-Za-z0-9])?$ ]]; }
+# A bcrypt hash as `caddy hash-password` or `htpasswd -B` prints it.
+valid_bcrypt() { [[ "$1" =~ ^\$2[aby]\$[0-9]{2}\$[./A-Za-z0-9]{53}$ ]]; }
 valid_tls() { [[ "$1" == "internal" || "$1" =~ ^[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}$ ]]; }
 
 # Values live in V_<KEY> variables (bash 3.2 has no associative arrays).
@@ -101,8 +110,13 @@ read_file_source() {
     [[ "$line" == *=* ]] || die "malformed line in $path (expected KEY=VALUE)"
     key="${line%%=*}"
     value="${line#*=}"
+    # A single-quoted value (as this script writes the viewer hash) is taken literally.
+    if [[ "$value" == \'*\' && ${#value} -ge 2 ]]; then
+      value="${value:1:${#value}-2}"
+    fi
     case "$key" in
       LEDGERMESH_SITE_ADDRESS | LEDGERMESH_TLS | COORDINATOR_DB_PASSWORD | WALLET_DB_PASSWORD | CATALOG_DB_PASSWORD | AUDIT_LEDGER_DB_PASSWORD | WEB_SESSION_SECRET \
+        | LEDGERMESH_VIEWER_PASSWORD_HASH \
         | ALERT_SMTP_SMARTHOST | ALERT_SMTP_USERNAME | ALERT_SMTP_PASSWORD | ALERT_EMAIL_FROM | ALERT_EMAIL_CRITICAL | ALERT_EMAIL_WARNING)
         set_value "$key" "$value" ;;
       *) die "unexpected key in $path: $key" ;;
@@ -129,6 +143,11 @@ read_gcp_source() {
     fi
     set_value "$key" "$value"
   done
+  name="${SECRET_PREFIX}-$(secret_suffix LEDGERMESH_VIEWER_PASSWORD_HASH)"
+  if ! value="$("${cmd[@]}" --secret="$name")"; then
+    die "could not read secret $name"
+  fi
+  set_value LEDGERMESH_VIEWER_PASSWORD_HASH "$value"
   value="$(metadata_attribute ledgermesh-site-address)" \
     || die "instance metadata ledgermesh-site-address is missing"
   set_value LEDGERMESH_SITE_ADDRESS "$value"
@@ -176,6 +195,10 @@ fi
 valid_session_secret "$(get_value WEB_SESSION_SECRET)" \
   || die "WEB_SESSION_SECRET must be 32-128 characters of [A-Za-z0-9._~-]"
 
+[[ -n "$(get_value LEDGERMESH_VIEWER_PASSWORD_HASH)" ]] || die "LEDGERMESH_VIEWER_PASSWORD_HASH is missing"
+valid_bcrypt "$(get_value LEDGERMESH_VIEWER_PASSWORD_HASH)" \
+  || die "LEDGERMESH_VIEWER_PASSWORD_HASH must be a bcrypt hash (\$2a\$, \$2b\$ or \$2y\$)"
+
 valid_site "$(get_value LEDGERMESH_SITE_ADDRESS)" || die "LEDGERMESH_SITE_ADDRESS is missing or not a hostname"
 valid_tls "$(get_value LEDGERMESH_TLS)" || die "LEDGERMESH_TLS must be 'internal' or an email address"
 
@@ -214,6 +237,7 @@ trap 'rm -f "$tmp"' EXIT
   for key in LEDGERMESH_SITE_ADDRESS LEDGERMESH_TLS "${PASSWORD_KEYS[@]}" WEB_SESSION_SECRET; do
     printf '%s=%s\n' "$key" "$(get_value "$key")"
   done
+  printf "%s='%s'\n" LEDGERMESH_VIEWER_PASSWORD_HASH "$(get_value LEDGERMESH_VIEWER_PASSWORD_HASH)"
   if [[ "$alert_set" -ne 0 ]]; then
     for key in "${ALERT_KEYS[@]}"; do
       printf '%s=%s\n' "$key" "$(get_value "$key")"
@@ -226,4 +250,4 @@ if [[ "$(id -u)" == "0" ]]; then
 fi
 mv -f "$tmp" "$OUT"
 trap - EXIT
-echo "render-env: wrote $OUT (mode 0600, ${#PASSWORD_KEYS[@]} passwords, values not shown)"
+echo "render-env: wrote $OUT (mode 0600, ${#PASSWORD_KEYS[@]} passwords and the viewer hash, values not shown)"
