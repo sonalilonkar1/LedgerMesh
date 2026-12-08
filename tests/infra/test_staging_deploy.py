@@ -39,6 +39,7 @@ PASSWORDS = {
     "WALLET_DB_PASSWORD": "wallet-test-pw-0123456789",  # gitleaks:allow
     "CATALOG_DB_PASSWORD": "catalog.test~pw-0123456789",
     "AUDIT_LEDGER_DB_PASSWORD": "audit_ledger-test-pw-0123456789",  # gitleaks:allow
+    "IDENTITY_DB_PASSWORD": "identity-test-pw-0123456789",  # gitleaks:allow
 }
 # bcrypt of a throwaway test password, for the viewer login (render-env.sh).
 VIEWER_HASH = "$2y$10$TLydLC95C.aNo8U3aXRFGOh/sxd1Ods1.dtIRRvdSv1eTrEutHV4C"  # gitleaks:allow

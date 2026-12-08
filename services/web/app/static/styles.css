@@ -497,3 +497,26 @@ table.data th { background: var(--bg-subtle); }
 .timeline li.compensation::before { background: var(--saga); border-color: var(--saga); }
 .timeline li.compensation strong { color: var(--saga); }
 .status.failure { color: var(--bad); background: var(--bad-soft); border-color: color-mix(in srgb, var(--bad) 30%, transparent); }
+
+/* Sign in (LM-052): a link in the top bar and one narrow column of panels */
+.signin-link { color: var(--ink-2); font-size: 14px; font-weight: 500; white-space: nowrap; }
+.signin-link:hover { color: var(--brand); text-decoration: none; }
+.signin-link + .button, .signin-link + .env-tag { margin-left: -10px; }
+.signin { max-width: 560px; }
+.signin .panel { display: grid; gap: 14px; }
+.signin .panel > * { margin: 0; }
+.signin .panel[hidden] { display: none; }
+#signed-in { border-top: 3px solid var(--brand); }
+.signin-form { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 6px 10px; align-items: end; }
+.signin-form label { grid-column: 1 / -1; font-size: 13px; font-weight: 500; color: var(--ink-2); }
+.signin-form input {
+  height: 34px; padding: 0 10px; width: 100%;
+  font: 14px var(--font); color: var(--ink);
+  background: var(--surface); border: 1px solid var(--line-strong); border-radius: 6px;
+}
+.signin-form input:focus-visible { outline: 2px solid var(--brand); outline-offset: 1px; }
+.signin .actions { display: flex; flex-wrap: wrap; gap: 10px; }
+@media (max-width: 640px) {
+  .signin-link { margin-left: auto; }
+  .signin-form { grid-template-columns: minmax(0, 1fr); }
+}

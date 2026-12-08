@@ -7,8 +7,8 @@
 # after google-github-actions/auth), or as an admin with --impersonate, which
 # needs roles/iam.serviceAccountTokenCreator on the deploy service account.
 # Every check must be *refused*; the script fails if any of them works:
-#   1. reading each of the four database password secrets and the viewer
-#      password hash (Grafana and Jaeger login);
+#   1. reading each of the five database password secrets and the viewer
+#      password hash (Grafana, Jaeger and sign-in demo inbox login);
 #   2. minting an access token for the VM's service account;
 #   3. Google's testIamPermissions must grant none of the permissions that
 #      read a secret, mint or sign for a service account, or would let the
@@ -28,7 +28,7 @@ PROJECT="${GCP_PROJECT_ID:-ledgermesh-staging}"
 ZONE="${GCP_ZONE:-us-west1-b}"
 VM="${STAGING_VM_NAME:-ledgermesh-staging}"
 IMPERSONATE=""
-SECRETS=(coordinator-db-password wallet-db-password catalog-db-password audit-ledger-db-password viewer-password-hash)
+SECRETS=(coordinator-db-password wallet-db-password catalog-db-password audit-ledger-db-password identity-db-password viewer-password-hash)
 
 die() {
   echo "check-deploy-access: $*" >&2

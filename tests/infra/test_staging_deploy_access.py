@@ -103,13 +103,13 @@ def test_passes_when_every_path_to_a_secret_is_refused(check):
     assert sorted(call[call.index("--secret") + 1] for call in secrets) == [
         *(
             f"ledgermesh-staging-{name}-db-password"
-            for name in ("audit-ledger", "catalog", "coordinator")
+            for name in ("audit-ledger", "catalog", "coordinator", "identity")
         ),
         "ledgermesh-staging-viewer-password-hash",
         "ledgermesh-staging-wallet-db-password",
     ]
     assert all("--impersonate-service-account" in call for call in calls)
-    assert result.stdout.count("ok    ") == 14
+    assert result.stdout.count("ok    ") == 15
 
 
 @pytest.mark.parametrize(

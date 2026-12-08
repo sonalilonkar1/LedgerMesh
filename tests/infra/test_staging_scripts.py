@@ -30,6 +30,7 @@ PASSWORDS = {
     "WALLET_DB_PASSWORD": "wallet-test-pw-0123456789",  # gitleaks:allow
     "CATALOG_DB_PASSWORD": "catalog.test~pw-0123456789",
     "AUDIT_LEDGER_DB_PASSWORD": "audit_ledger-test-pw-0123456789",  # gitleaks:allow
+    "IDENTITY_DB_PASSWORD": "identity-test-pw-0123456789",  # gitleaks:allow
 }
 SHA = "0123456789abcdef0123456789abcdef01234567"
 SESSION_SECRET = "web-session-test-secret-0123456789abcdef"
@@ -539,6 +540,7 @@ COORDINATOR_DB_PASSWORD=aaaaaaaaaaaaaaaa-coordinator
 WALLET_DB_PASSWORD=bbbbbbbbbbbbbbbb-wallet
 CATALOG_DB_PASSWORD=cccccccccccccccc-catalog
 AUDIT_LEDGER_DB_PASSWORD=dddddddddddddddd-audit
+IDENTITY_DB_PASSWORD=eeeeeeeeeeeeeeee-identity
 """
 ALERT_FILE += f"LEDGERMESH_VIEWER_PASSWORD_HASH={VIEWER_HASH}\n"
 ALERT_SETTINGS = {
