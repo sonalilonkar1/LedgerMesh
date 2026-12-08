@@ -68,6 +68,20 @@ The page doesn't hard-code the list of states. Final states are shown as succeed
 
 Locally, Saga redemptions in the demo need the Saga workers running, the same as the console (see above).
 
+## Sign in (LM-052)
+
+`/signin` lets a visitor sign in with an emailed one-time link; the top bar of the landing page and the demo links to it. The guest demo never needs it. The app forwards to the Identity Service ([authentication.md](authentication.md)) at `IDENTITY_URL` (default `http://localhost:8005`):
+
+| Route | Forwards to | Notes |
+|---|---|---|
+| `GET /signin`, `GET /auth/verify` | | The same page (`signin.html`, `signin.js`). The emailed link opens `/auth/verify#token=…`; the page removes the token from the address bar and uses it only when **Sign in to LedgerMesh** is pressed |
+| `POST /api/auth/login-requests` | `POST /v1/auth/login-requests` | Always the same `202` message |
+| `POST /api/auth/verify` | `POST /v1/auth/verify` | Copies Identity's session into this app's `lm_session` cookie: `HttpOnly`, `SameSite=Lax`, `Secure` with `WEB_COOKIE_SECURE=true` |
+| `GET /api/me` | `GET /v1/me` | Email, role and session expiry; `401` (and the stale cookie cleared) when signed out |
+| `POST /api/auth/logout` | `POST /v1/auth/logout` | Revokes the session and clears the cookie |
+
+The auth `POST`s accept only `application/json`. The browser's IP goes to Identity in `X-Forwarded-For` for its rate limits. When Identity is unreachable these routes answer `503 Sign-in is unavailable`; nothing else in the app changes. On staging the emails go to a demo inbox: [runbooks/signin-demo.md](runbooks/signin-demo.md).
+
 ## Errors
 
 The browser only ever sees a short `{"title", "detail"}`:
