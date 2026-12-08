@@ -198,8 +198,8 @@ operational one:
 
 - **2PC.** The 2PC outcome event is in the Coordinator's outbox. It is
   published by the Coordinator Saga worker, which must be running
-  (`make run-coordinator-saga` locally; the `coordinator-saga` container in
-  staging).
+  (`make run-coordinator-saga` locally; in staging it runs inside the leader
+  Coordinator, `coordinator` or `coordinator-b`, since LM-058).
 - **Audit consumer.** It must be running (`make run-audit-consumer`). Its
   group lag is in the consumer-group listing above.
 - **Saga events.** These are applied in version order. A missing event

@@ -100,7 +100,7 @@ The operational exporter cannot reach a database (`postgres-<service>`) or Kafka
 
 A consumer group is behind on a topic. The `.retry` groups are excluded because they are delayed by design.
 
-1. `ServiceDown` for the worker (`wallet-saga`, `catalog-saga`, `coordinator-saga`, `audit-consumer`) is the usual cause. Fix that first.
+1. `ServiceDown` for the worker (`wallet-saga`, `catalog-saga`, `audit-consumer`, or both `coordinator` and `coordinator-b`, which run the Coordinator Saga worker in the leader) is the usual cause. Fix that first.
 2. If the worker is up, it is slow or blocked: check its logs, the database it writes to and the dead-letter topics.
 3. Lag drains once the consumer works again; the alert resolves by itself.
 
@@ -125,7 +125,7 @@ A PostgreSQL `PREPARED` transaction is older than 2 minutes. It holds row locks 
 
 Saga redemptions are stuck in `COMPENSATING`, or too many are compensating at once. Points or stock may be held.
 
-1. Check the Coordinator Saga worker (`coordinator-saga`) and Kafka lag on `wallet.results` and `catalog.results`.
+1. Check the Coordinator Saga worker (it runs inside the leader, `coordinator` or `coordinator-b`: check both logs) and Kafka lag on `wallet.results` and `catalog.results`.
 2. `ledgermesh_compensations_total{attempt="retry"}` rising means a participant keeps failing the compensation. Look at that participant's logs.
 3. Inspect the dead-letter topics with `uv run ledgermesh-dlq <topic>` (see the messaging README).
 4. After fixing the cause, the recovery loop retries compensation; the alert resolves when the backlog drains.

@@ -85,8 +85,10 @@ Arrows out of a topic are consumer groups.
   process while it is the leader (`services/coordinator/app/main.py`).
   `make run-coordinator-saga` starts a second, standalone one on the host,
   which the experiment harness expects because it reads its metrics on port
-  9103. In staging and Kubernetes every worker is its own container, and
-  leadership is off, so the Coordinator API does not run one.
+  9103. In Kubernetes every worker is its own container and leadership is
+  off, so the Coordinator API does not run one. Staging has leadership on
+  since LM-058: two Coordinators share an etcd lease, and the Saga worker runs
+  inside whichever is leader, with no separate container.
 - **The Coordinator Saga worker also publishes the Coordinator's outbox,** and
   that includes the 2PC audit events. If it isn't running, 2PC outcomes are
   still correct, but they don't reach the Audit Ledger until it starts
