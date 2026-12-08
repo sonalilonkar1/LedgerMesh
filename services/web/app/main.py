@@ -31,6 +31,8 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, ConfigDict, Field
 
 from services.web.app.guest import COOKIE_NAME, GuestDemo, GuestSession, get_guest_demo
+from services.web.app.lab import COOKIE_NAME as LAB_COOKIE
+from services.web.app.lab import PASS_SECONDS, LabAccess, get_lab_access
 
 SERVICE_NAME = "web"
 STATIC = FilePath(__file__).parent / "static"
@@ -93,15 +95,32 @@ async def unexpected_error(_request: Request, error: Exception) -> JSONResponse:
 class Upstream:
     name: str
     client: httpx.Client
+    # Further instances of the same service, tried in order when one is
+    # unreachable or answers 503. Several Coordinators run with leader
+    # election (LM-058): only the leader accepts new redemptions, a follower
+    # answers 503, and reads work on any of them.
+    others: tuple[httpx.Client, ...] = ()
+
+    def _send(self, method: str, path: str, **kwargs: Any) -> httpx.Response:
+        clients = (self.client, *self.others)
+        for index, client in enumerate(clients):
+            last = index == len(clients) - 1
+            try:
+                response = client.request(method, path, **kwargs)
+            except httpx.HTTPError as error:
+                logger.warning("%s unreachable for %s %s: %r", self.name, method, path, error)
+                if last:
+                    raise UserFacingError(
+                        503, f"{self.name} is unavailable", "Please try again in a moment."
+                    ) from error
+                continue
+            if response.status_code == 503 and not last:
+                continue
+            return response
+        raise AssertionError("no upstream client")
 
     def call(self, method: str, path: str, **kwargs: Any) -> Any:
-        try:
-            response = self.client.request(method, path, **kwargs)
-        except httpx.HTTPError as error:
-            logger.warning("%s unreachable for %s %s: %r", self.name, method, path, error)
-            raise UserFacingError(
-                503, f"{self.name} is unavailable", "Please try again in a moment."
-            ) from error
+        response = self._send(method, path, **kwargs)
         if response.status_code >= 500:
             logger.warning(
                 "%s returned %s for %s %s", self.name, response.status_code, method, path
@@ -123,7 +142,9 @@ class Upstream:
         detail = body.get("detail") if isinstance(body, dict) else None
         if not isinstance(title, str) or not isinstance(detail, str):
             title, detail = "Request was rejected", f"{self.name} could not complete the request."
-        return UserFacingError(response.status_code, title, detail)
+        retry_after = response.headers.get("Retry-After", "")
+        headers = {"Retry-After": retry_after} if retry_after.isdigit() else None
+        return UserFacingError(response.status_code, title, detail, headers)
 
 
 @dataclass(frozen=True)
@@ -131,18 +152,23 @@ class Upstreams:
     wallet: Upstream
     catalog: Upstream
     coordinator: Upstream
+    lab: Upstream | None = None
 
 
 @lru_cache
 def get_upstreams() -> Upstreams:
     def upstream(name: str, variable: str, default: str) -> Upstream:
-        base_url = os.environ.get(variable, default)
-        return Upstream(name, httpx.Client(base_url=base_url, timeout=TIMEOUT_SECONDS))
+        # A comma-separated list names several instances (see Upstream.others).
+        urls = [url.strip() for url in os.environ.get(variable, default).split(",") if url.strip()]
+        clients = [httpx.Client(base_url=url, timeout=TIMEOUT_SECONDS) for url in urls]
+        return Upstream(name, clients[0], tuple(clients[1:]))
 
+    lab_url = os.environ.get("LAB_URL")
     return Upstreams(
         wallet=upstream("Wallet", "WALLET_URL", "http://localhost:8001"),
         catalog=upstream("Catalog", "CATALOG_URL", "http://localhost:8002"),
         coordinator=upstream("Coordinator", "COORDINATOR_URL", "http://localhost:8000"),
+        lab=upstream("Failure lab", "LAB_URL", lab_url) if lab_url else None,
     )
 
 
@@ -167,6 +193,12 @@ def landing() -> FileResponse:
 def demo_page() -> FileResponse:
     """The guest demo (LM-051); the page starts its own guest session."""
     return FileResponse(STATIC / "demo.html")
+
+
+@app.get("/lab", include_in_schema=False)
+def lab_page() -> FileResponse:
+    """The failure scenario lab (LM-058): anyone can watch, the code starts runs."""
+    return FileResponse(STATIC / "lab.html")
 
 
 @app.get("/console", include_in_schema=False)
@@ -205,9 +237,9 @@ def wallet(user_id: UserId, services: Services) -> Any:
     return services.wallet.call("GET", f"/v1/wallets/{user_id}")
 
 
-# Hosted smoke test rewards (tests/hosted, infra/staging/fixtures.py) are real
-# Catalog rows, but they are not for visitors.
-TEST_REWARD_PREFIX = "smoke-"
+# Hosted smoke test rewards (tests/hosted, infra/staging/fixtures.py) and the
+# failure lab's rewards (LM-058) are real Catalog rows, but not for visitors.
+TEST_REWARD_PREFIX = ("smoke-", "lab-")
 
 
 @app.get("/api/rewards")
@@ -377,3 +409,94 @@ def demo_redemption(
             404, "Redemption not found", "This demo session has no such redemption."
         )
     return redemption(transaction_id, services)
+
+
+# --- Failure scenario lab (LM-058) ---------------------------------------------------------
+
+LabAccessDependency = Annotated[LabAccess, Depends(get_lab_access)]
+RunId = Annotated[str, Path(pattern=r"^[0-9A-Za-z-]{1,80}$")]
+
+
+def _lab(services: Upstreams, access: LabAccess) -> Upstream:
+    if services.lab is None or not access.enabled:
+        raise UserFacingError(
+            503, "Failure lab is off", "The failure scenario lab is not enabled on this site."
+        )
+    return services.lab
+
+
+@app.get("/api/lab")
+def lab_overview(request: Request, services: Services, access: LabAccessDependency) -> Any:
+    """The scenarios, and whether this visitor may start one."""
+    overview = _lab(services, access).call("GET", "/v1/scenarios")
+    return {
+        **overview,
+        "code_required": access.code_required,
+        "can_unlock": access.can_unlock,
+        "unlocked": access.unlocked(request.cookies.get(LAB_COOKIE)),
+    }
+
+
+class LabCode(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    code: str = Field(min_length=1, max_length=256)
+
+
+@app.post("/api/lab/access")
+def unlock_lab(
+    body: LabCode, request: Request, response: Response, access: LabAccessDependency
+) -> dict[str, bool]:
+    retry_after = access.attempts.hit(_client_ip(request))
+    if retry_after:
+        raise _too_many(retry_after, "Too many attempts. Please wait a moment.")
+    if not access.check_code(body.code):
+        raise UserFacingError(403, "Wrong access code", "That lab access code is not valid.")
+    response.set_cookie(
+        LAB_COOKIE,
+        access.issue(),
+        max_age=PASS_SECONDS,
+        httponly=True,
+        samesite="strict",
+        secure=access.secure_cookie,
+        path="/",
+    )
+    return {"unlocked": True}
+
+
+@app.delete("/api/lab/access", status_code=204)
+def lock_lab(response: Response) -> Response:
+    response.delete_cookie(LAB_COOKIE, path="/")
+    response.status_code = 204
+    return response
+
+
+class LabRunRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    scenario_id: str = Field(pattern=r"^[a-z0-9-]{1,64}$")
+
+
+@app.post("/api/lab/runs", status_code=202)
+def start_lab_run(
+    body: LabRunRequest, request: Request, services: Services, access: LabAccessDependency
+) -> Any:
+    lab = _lab(services, access)
+    if not access.unlocked(request.cookies.get(LAB_COOKIE)):
+        raise UserFacingError(
+            403, "Lab is locked", "Enter the lab access code to start a scenario."
+        )
+    retry_after = access.starts.hit(_client_ip(request))
+    if retry_after:
+        raise _too_many(retry_after, "Too many scenarios were started. Please wait a moment.")
+    return lab.call("POST", "/v1/runs", json=body.model_dump())
+
+
+@app.get("/api/lab/runs")
+def lab_runs(services: Services, access: LabAccessDependency) -> Any:
+    return _lab(services, access).call("GET", "/v1/runs")
+
+
+@app.get("/api/lab/runs/{run_id}")
+def lab_run(run_id: RunId, services: Services, access: LabAccessDependency) -> Any:
+    return _lab(services, access).call("GET", f"/v1/runs/{run_id}")
