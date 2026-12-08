@@ -156,3 +156,37 @@ def test_in_flight_redemptions_are_not_reported_as_live_violations():
 
     assert "INV-07" not in counts
     assert sum(counts.values()) == 0
+
+
+# --- LM-058: the exporter says when its last check succeeded ------------------------
+
+
+def test_a_successful_check_records_when_it_finished():
+    from prometheus_client import REGISTRY
+
+    from infra.scripts import invariant_exporter
+
+    assert invariant_exporter.run_check({}, check=lambda _engines: {}, clock=lambda: 1234.5)
+    assert REGISTRY.get_sample_value("ledgermesh_invariant_check_up") == 1
+    assert (
+        REGISTRY.get_sample_value("ledgermesh_invariant_check_last_success_timestamp_seconds")
+        == 1234.5
+    )
+
+
+def test_a_failed_check_keeps_the_old_success_time_and_reports_down():
+    from prometheus_client import REGISTRY
+
+    from infra.scripts import invariant_exporter
+
+    invariant_exporter.run_check({}, check=lambda _engines: {}, clock=lambda: 1000.0)
+
+    def broken(_engines):
+        raise RuntimeError("database unreachable")
+
+    assert not invariant_exporter.run_check({}, check=broken, clock=lambda: 2000.0)
+    assert REGISTRY.get_sample_value("ledgermesh_invariant_check_up") == 0
+    assert (
+        REGISTRY.get_sample_value("ledgermesh_invariant_check_last_success_timestamp_seconds")
+        == 1000.0
+    )
