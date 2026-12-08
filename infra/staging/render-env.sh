@@ -5,7 +5,7 @@
 #                 [--secret-prefix <prefix>]
 #
 # --source gcp (default, on the VM)
-#     Reads the four database passwords and the viewer password hash from
+#     Reads the five database passwords and the viewer password hash from
 #     Secret Manager with the VM's service account (gcloud uses the metadata
 #     server credentials), and the
 #     non-secret site address and ACME email from instance metadata
@@ -44,13 +44,14 @@ SECRET_PREFIX="ledgermesh-staging"
 METADATA_URL="http://metadata.google.internal/computeMetadata/v1"
 
 # Environment key -> Secret Manager secret suffix.
-PASSWORD_KEYS=(COORDINATOR_DB_PASSWORD WALLET_DB_PASSWORD CATALOG_DB_PASSWORD AUDIT_LEDGER_DB_PASSWORD)
+PASSWORD_KEYS=(COORDINATOR_DB_PASSWORD WALLET_DB_PASSWORD CATALOG_DB_PASSWORD AUDIT_LEDGER_DB_PASSWORD IDENTITY_DB_PASSWORD)
 secret_suffix() {
   case "$1" in
     COORDINATOR_DB_PASSWORD) echo "coordinator-db-password" ;;
     WALLET_DB_PASSWORD) echo "wallet-db-password" ;;
     CATALOG_DB_PASSWORD) echo "catalog-db-password" ;;
     AUDIT_LEDGER_DB_PASSWORD) echo "audit-ledger-db-password" ;;
+    IDENTITY_DB_PASSWORD) echo "identity-db-password" ;;
     LEDGERMESH_VIEWER_PASSWORD_HASH) echo "viewer-password-hash" ;;
     *) return 1 ;;
   esac
@@ -115,7 +116,7 @@ read_file_source() {
       value="${value:1:${#value}-2}"
     fi
     case "$key" in
-      LEDGERMESH_SITE_ADDRESS | LEDGERMESH_TLS | COORDINATOR_DB_PASSWORD | WALLET_DB_PASSWORD | CATALOG_DB_PASSWORD | AUDIT_LEDGER_DB_PASSWORD | WEB_SESSION_SECRET \
+      LEDGERMESH_SITE_ADDRESS | LEDGERMESH_TLS | COORDINATOR_DB_PASSWORD | WALLET_DB_PASSWORD | CATALOG_DB_PASSWORD | AUDIT_LEDGER_DB_PASSWORD | IDENTITY_DB_PASSWORD | WEB_SESSION_SECRET \
         | LEDGERMESH_VIEWER_PASSWORD_HASH \
         | ALERT_SMTP_SMARTHOST | ALERT_SMTP_USERNAME | ALERT_SMTP_PASSWORD | ALERT_EMAIL_FROM | ALERT_EMAIL_CRITICAL | ALERT_EMAIL_WARNING)
         set_value "$key" "$value" ;;

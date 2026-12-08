@@ -181,6 +181,14 @@ ALLOWED = [
     ("GET", "/api/rewards", "web:8080", "/api/rewards"),
     ("POST", "/api/demo/redemptions", "web:8080", "/api/demo/redemptions"),
     ("GET", f"/api/demo/redemptions/{UUID}", "web:8080", f"/api/demo/redemptions/{UUID}"),
+    # Passwordless sign-in through the web app (LM-052).
+    ("GET", "/signin", "web:8080", "/signin"),
+    ("GET", "/auth/verify", "web:8080", "/auth/verify"),
+    ("GET", "/static/signin.js", "web:8080", "/static/signin.js"),
+    ("POST", "/api/auth/login-requests", "web:8080", "/api/auth/login-requests"),
+    ("POST", "/api/auth/verify", "web:8080", "/api/auth/verify"),
+    ("POST", "/api/auth/logout", "web:8080", "/api/auth/logout"),
+    ("GET", "/api/me", "web:8080", "/api/me"),
 ]
 
 DENIED = [
@@ -256,6 +264,20 @@ DENIED = [
     ("DELETE", f"/api/demo/redemptions/{UUID}"),
     ("GET", "/demo/"),
     ("GET", "/health/web"),
+    # Sign-in (LM-052): the Identity Service itself is never public.
+    ("POST", "/signin"),
+    ("GET", "/signin/"),
+    ("GET", "/static/signin.html"),
+    ("GET", "/api/auth/login-requests"),
+    ("GET", "/api/auth/verify"),
+    ("POST", "/api/auth/sessions"),
+    ("POST", "/api/me"),
+    ("GET", "/v1/auth/verify"),
+    ("POST", "/v1/auth/login-requests"),
+    ("GET", "/v1/me"),
+    ("GET", "/v1/sessions/introspect"),
+    ("GET", "/v1/operator/auth-events"),
+    ("GET", "/identity/v1/me"),
 ]
 
 

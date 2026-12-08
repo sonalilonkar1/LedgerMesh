@@ -64,7 +64,7 @@ SNAPSHOT_SCHEDULE="ledgermesh-data-daily"
 VM_SA_NAME="ledgermesh-staging-vm"
 BUDGET_NAME="ledgermesh-staging"
 SECRET_PREFIX="ledgermesh-staging"
-SECRET_SUFFIXES=(coordinator-db-password wallet-db-password catalog-db-password audit-ledger-db-password)
+SECRET_SUFFIXES=(coordinator-db-password wallet-db-password catalog-db-password audit-ledger-db-password identity-db-password)
 APIS=(compute.googleapis.com iap.googleapis.com secretmanager.googleapis.com
   billingbudgets.googleapis.com cloudresourcemanager.googleapis.com oslogin.googleapis.com
   iam.googleapis.com)
