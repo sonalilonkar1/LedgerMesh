@@ -101,16 +101,24 @@ def test_passes_when_every_path_to_a_secret_is_refused(check):
     assert result.returncode == 0, result.stdout + result.stderr
     secrets = [call for call in calls if "secrets" in call]
     assert sorted(call[call.index("--secret") + 1] for call in secrets) == [
-        f"ledgermesh-staging-{name}-db-password"
-        for name in ("audit-ledger", "catalog", "coordinator", "wallet")
+        *(
+            f"ledgermesh-staging-{name}-db-password"
+            for name in ("audit-ledger", "catalog", "coordinator")
+        ),
+        "ledgermesh-staging-viewer-password-hash",
+        "ledgermesh-staging-wallet-db-password",
     ]
     assert all("--impersonate-service-account" in call for call in calls)
-    assert result.stdout.count("ok    ") == 13
+    assert result.stdout.count("ok    ") == 14
 
 
 @pytest.mark.parametrize(
     "allow",
-    ["ledgermesh-staging-wallet-db-password", "print-access-token"],
+    [
+        "ledgermesh-staging-wallet-db-password",
+        "ledgermesh-staging-viewer-password-hash",
+        "print-access-token",
+    ],
 )
 def test_fails_when_a_secret_or_the_vm_token_is_readable(check, allow):
     result, _ = check(FAKE_ALLOW=allow)

@@ -7,7 +7,8 @@
 # after google-github-actions/auth), or as an admin with --impersonate, which
 # needs roles/iam.serviceAccountTokenCreator on the deploy service account.
 # Every check must be *refused*; the script fails if any of them works:
-#   1. reading each of the four database password secrets;
+#   1. reading each of the four database password secrets and the viewer
+#      password hash (Grafana and Jaeger login);
 #   2. minting an access token for the VM's service account;
 #   3. Google's testIamPermissions must grant none of the permissions that
 #      read a secret, mint or sign for a service account, or would let the
@@ -27,7 +28,7 @@ PROJECT="${GCP_PROJECT_ID:-ledgermesh-staging}"
 ZONE="${GCP_ZONE:-us-west1-b}"
 VM="${STAGING_VM_NAME:-ledgermesh-staging}"
 IMPERSONATE=""
-SECRETS=(coordinator wallet catalog audit-ledger)
+SECRETS=(coordinator-db-password wallet-db-password catalog-db-password audit-ledger-db-password viewer-password-hash)
 
 die() {
   echo "check-deploy-access: $*" >&2
@@ -40,7 +41,7 @@ while [[ $# -gt 0 ]]; do
     --project) [[ $# -ge 2 ]] || die "$1 needs a value"; PROJECT="$2"; shift 2 ;;
     --zone) [[ $# -ge 2 ]] || die "$1 needs a value"; ZONE="$2"; shift 2 ;;
     --vm) [[ $# -ge 2 ]] || die "$1 needs a value"; VM="$2"; shift 2 ;;
-    -h | --help) sed -n '2,23p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'; exit 0 ;;
+    -h | --help) sed -n '2,24p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'; exit 0 ;;
     *) die "unknown argument: $1" ;;
   esac
 done
@@ -83,8 +84,8 @@ fi
 pass "credentials work: $VM is visible"
 
 for name in "${SECRETS[@]}"; do
-  refused "read secret ledgermesh-staging-$name-db-password" \
-    "${G[@]}" secrets versions access latest --secret "ledgermesh-staging-$name-db-password"
+  refused "read secret ledgermesh-staging-$name" \
+    "${G[@]}" secrets versions access latest --secret "ledgermesh-staging-$name"
 done
 refused "mint a token for $VM_SA" \
   "${G[@]}" auth print-access-token --impersonate-service-account "$VM_SA"

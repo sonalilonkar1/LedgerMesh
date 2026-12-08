@@ -7,7 +7,9 @@ global:
   evaluation_interval: 15s
   external_labels:
     environment: staging
-    # Staging has no Grafana; alert links go to the runbook's triage section.
+    # Grafana runs on staging behind the viewer login (/grafana/), but this file
+    # does not know the site address, so alert links go to the runbook's triage
+    # section, which says how to open it.
     dashboard_url: https://github.com/sonalilonkar1/LedgerMesh/blob/main/docs/runbooks/alerts.md#where-to-look
 
 rule_files:
