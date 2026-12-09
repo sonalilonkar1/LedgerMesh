@@ -5,7 +5,10 @@ LedgerMesh is a distributed rewards-redemption system for comparing **Two-Phase 
 A redemption spans independently owned Wallet, Rewards Catalog, Coordinator, and Audit Ledger services. The project focuses on transaction correctness during partial failures, duplicate or out-of-order messages, concurrent requests, retries, and service recovery.
 
 All planned features, the 2PC versus Saga experiments and their analysis are
-complete. The [documentation index](docs/README.md) lists every guide.
+complete, and every commit on `main` is deployed to the hosted staging site
+and checked by the hosted smoke suite. The one deliverable still open is the
+IEEE-format project report (LM-054). The [documentation index](docs/README.md)
+lists every guide.
 The [known limitations](docs/limitations.md) page lists what LedgerMesh does
 not do, and the status of every stretch goal.
 
@@ -26,7 +29,7 @@ Start with the [documentation index](docs/README.md). The most-used pages:
 - [Hosted Smoke Suite](tests/hosted/README.md): end-to-end checks of a deployed environment through its public URL (`make hosted-smoke`), run after every staging deploy
 - [Security and Operational Safeguards](docs/security.md): `LEDGERMESH_ENV`, internal-route protection, safe errors, and the dependency, secret, and container scan results
 - [Contributing Guide](CONTRIBUTING.md): branch naming, commits, reviews, and pull-request expectations
-- [Final demonstration](docs/demo/LM-044-demo-script.md): live demo sequence, roles, rehearsal checklist, and backup evidence
+- [Final demonstration](docs/demo/LM-044-demo-script.md): live demo sequence (guest demo, failure lab, Grafana and Jaeger on staging), roles, rehearsal checklist, and backup evidence
 
 ## Quickstart
 
@@ -92,6 +95,10 @@ LedgerMesh has a public demo. No account, email or password is needed.
 The guest session lasts one hour and belongs to your browser only: other visitors cannot see your wallet or your redemptions. **End demo** finishes it early. To keep the demo fair, each session can make up to 20 redemptions.
 
 **Failure scenario lab:** https://34-83-5-88.sslip.io/lab runs fixed failures against the live system (a duplicated or reordered Saga message, 20 redemptions racing for one balance with 2PC or Sagas, and a Coordinator failover) and shows the checks, the transactions and a fresh invariant check. Anyone can watch; starting a run needs the lab access code from the team. See [the web interface guide](docs/web.md#failure-scenario-lab-lm-058).
+
+**Observability on staging:** Grafana (https://34-83-5-88.sslip.io/grafana/) with the 2PC versus Saga dashboard, and Jaeger (https://34-83-5-88.sslip.io/jaeger/) with the traces the lab links to, both behind the team's shared viewer login. See [staging §18](docs/deployment/staging.md#18-grafana-and-jaeger).
+
+**Sign in (optional):** https://34-83-5-88.sslip.io/signin shows passwordless email sign-in. On staging the emails go to a private demo inbox, not to real mailboxes. See [the sign-in demo runbook](docs/runbooks/signin-demo.md).
 
 **Run the demo locally:**
 

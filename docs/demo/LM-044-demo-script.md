@@ -40,9 +40,35 @@ REQUESTED → PREPARING → COMMIT_DECIDED → COMMITTED
 
 ## 4. Failure and recovery — Shirisha
 
-Use the saved etcd evidence unless a hosted fault has been specifically rehearsed and approved for live injection. Show leader takeover, stale-fencing-token rejection, in-flight reconciliation, and successful post-recovery work.
+Open https://34-83-5-88.sslip.io/lab and enter the lab access code (ask the
+team; it is not in the repository). Run **Coordinator failover with fencing**.
+Show that the follower Coordinator becomes leader with a larger fencing
+token, the in-flight 2PC redemption still reaches a final state, a new
+redemption commits under the new leader, and the Wallet rejects the old
+leader's token with HTTP 409. The run takes up to 150 s, so start it before
+you begin talking.
 
-## 5. Duplicate, reorder, and race evidence — Shirisha
+If the lab is unavailable, use the saved etcd evidence
+(`docs/demo/evidence/etcd-failover.png`, `lab-5-coordinator-failover.png`).
+
+## 5. Duplicate, reorder, and race scenarios — Shirisha
+
+Run these from the same lab page, one at a time. The lab allows one run on
+the whole site at a time and then waits 30 s, so plan about 2 minutes per
+scenario or pre-record them.
+
+| Lab scenario | Passes when |
+|---|---|
+| Saga: duplicate message | `COMPLETED`, points deducted exactly once |
+| Saga: out-of-order messages | both `COMPLETED`, nothing moves backward |
+| 2PC: balance race | exactly 1 `COMMITTED` of 20, balance ends at 400 |
+| Saga: balance race | exactly 1 `COMPLETED` of 20, balance ends at 400 |
+
+Each run ends `passed` only if a fresh invariant check that started after
+the run found no violations. Point at that line on the page.
+
+Backup evidence: the `lab-1` to `lab-4` screenshots in `docs/demo/evidence/`,
+and the retained harness runs:
 
 | Scenario | Valid retained run |
 |---|---|
@@ -55,10 +81,15 @@ Contention intentionally exhausts shared balance/stock. Low business-success rat
 
 ## 6. Correctness and observability — Shirisha → Deven
 
-Show the committed evidence:
+From a lab run, click a transaction's trace link to open it in Jaeger
+(`/jaeger/`, behind the team's viewer login). Then open Grafana
+(`/grafana/`, same login) and show the `ledgermesh-comparison` dashboard.
+
+Committed backup evidence:
 
 - `docs/demo/evidence/invariant-check.png`
 - `docs/demo/evidence/jaeger-2pc-recovery-trace.png`
+- `docs/demo/evidence/lab-jaeger-2pc-race-trace.png`
 - `docs/demo/evidence/etcd-failover.png`
 
 Explain that correctness requires zero invariant violations, no conflicting terminal outcomes, and no unresolved transactions.
@@ -67,7 +98,12 @@ Explain that correctness requires zero invariant violations, no conflicting term
 
 Explain FastAPI services, per-service PostgreSQL, Kafka events, etcd leadership/fencing, 2PC, Saga compensation, OpenTelemetry/Jaeger, Prometheus, and Grafana.
 
-The application and guest UI are public. Prometheus runs internally in staging; Jaeger and Grafana are local observability tools with captured evidence from rehearsed workflows.
+The application, guest demo and failure lab are public (starting a lab run
+needs the access code). Grafana, Jaeger and the sign-in demo inbox run on
+staging behind one shared viewer login. Prometheus is internal only.
+
+Optional: show passwordless sign-in at `/signin`, with the email arriving in
+the Mailpit demo inbox at `/inbox/` ([sign-in demo runbook](../runbooks/signin-demo.md)).
 
 ## 8. Security and conclusion — Deven
 
@@ -77,56 +113,33 @@ Conclude that 2PC favors immediate all-or-nothing decisions while Saga favors as
 
 ## Local backup setup
 
-Use this only if hosted staging is unavailable. Start each command in a separate terminal.
+Use this only if hosted staging is unavailable. `make infra-up` already runs
+the four APIs, the web app, etcd, Jaeger, Prometheus and Grafana in Docker,
+so do **not** also start `make run-coordinator`, `run-wallet`, `run-catalog`
+or `run-ledger` on the host: ports 8000 to 8003 are taken.
 
 Terminal 1:
 
 ```bash
-LEDGERMESH_ENV=local make infra-up
+make infra-up
+make infra-smoke
+LEDGERMESH_ENV=local make db-seed
+uv run ledgermesh-topics          # once per fresh Kafka
 ```
 
-Terminal 2:
+Then one terminal each for the Saga workers, the audit consumer and the
+invariant exporter:
 
 ```bash
-LEDGERMESH_ENV=local make run-coordinator
+make run-coordinator-saga
+make run-wallet-saga
+make run-catalog-saga
+make run-audit-consumer
+make metrics-invariants
 ```
 
-Terminal 3:
-
-```bash
-LEDGERMESH_ENV=local make run-wallet
-```
-
-Terminal 4:
-
-```bash
-LEDGERMESH_ENV=local make run-catalog
-```
-
-Terminal 5:
-
-```bash
-LEDGERMESH_ENV=local make run-ledger
-```
-
-Terminal 6:
-
-```bash
-LEDGERMESH_ENV=local make run-audit-consumer
-```
-
-Additional terminals for Saga workers:
-
-```bash
-LEDGERMESH_ENV=local make run-coordinator-saga
-LEDGERMESH_ENV=local make run-wallet-saga
-LEDGERMESH_ENV=local make run-catalog-saga
-```
-
-Run the invariant exporter in another terminal:
-
-```bash
-LEDGERMESH_ENV=local make metrics-invariants
-```
+Open http://localhost:8080 and click **Try Demo**. For the failure lab
+locally, follow [web.md](../web.md#failure-scenario-lab-lm-058): it also
+needs `--profile leadership-demo` and `make run-lab`.
 
 Local observability URLs are Grafana `http://localhost:3000` and Jaeger `http://localhost:16686`.

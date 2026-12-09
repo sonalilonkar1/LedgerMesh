@@ -96,9 +96,10 @@ Arrows out of a topic are consumer groups.
 - **Identity is outside the redemption path.** It handles sign-in and sessions
   (LM-052, [authentication](../authentication.md)). The guest demo does not
   use it.
-- **etcd decides which Coordinator is the leader** (LM-038). It is enabled
-  only in local Compose, so staging and Kubernetes run one Coordinator without
-  it. See [Leadership and fencing](#leadership-and-fencing).
+- **etcd decides which Coordinator is the leader** (LM-038). Local Compose
+  uses a three-member etcd cluster. Staging runs two Coordinators over a
+  single etcd node (LM-058). Kubernetes runs one Coordinator without it. See
+  [Leadership and fencing](#leadership-and-fencing).
 
 Ports, Kafka topics and every HTTP route are listed in the
 [API and event reference](../api-and-events.md).
@@ -412,9 +413,11 @@ sequenceDiagram
   and Catalog store the highest token they have seen and reject anything
   lower: a 2PC call gets `409`, and a Saga command gets a `*_rejected` result
   with reason `stale_fencing_token`.
-- **Enabled only in local Compose** (`COORDINATOR_LEADERSHIP_ENABLED=true`).
-  Staging and Kubernetes run one Coordinator with leadership off, so tokens
-  are 0 there.
+- **Enabled in local Compose and staging** (`COORDINATOR_LEADERSHIP_ENABLED=true`).
+  Local Compose has three etcd members. Staging has two Coordinators
+  (`coordinator`, `coordinator-b`) and one etcd node, and Caddy routes to the
+  leader (LM-058). Kubernetes runs one Coordinator with leadership off, so
+  tokens are 0 there.
 - **Details and the partition test:** [leadership](../leadership.md),
   [fencing](../fencing.md), and LM-040 `make etcd-minority-smoke`.
 

@@ -14,7 +14,7 @@ minutes. Then use this index.
 | [API and event reference](api-and-events.md) | Every route and port, the staging gateway allowlist, Kafka topics, the event envelope and types, retry settings |
 | [Database guide](database.md) | Schemas, safety constraints, migrations, seed data, prepared transactions |
 | [Leadership](leadership.md) and [fencing](fencing.md) | etcd leader lease (LM-038), fencing tokens (LM-039), minority partition test (LM-040) |
-| [Web interface](web.md) | Landing page, guest demo, developer console |
+| [Web interface](web.md) | Landing page, guest demo, failure scenario lab (LM-058), sign-in pages, developer console |
 | [Authentication](authentication.md) | Passwordless sign-in (LM-052) |
 
 ## Build, test and run
@@ -43,6 +43,7 @@ minutes. Then use this index.
 - [LM-044 rehearsal checklist](demo/LM-044-rehearsal-checklist.md)
 - [LM-044 speaker roles](demo/LM-044-speaker-roles.md)
 - [LM-044 backup evidence](demo/LM-044-backup-evidence.md)
+- Hosted failure lab: https://34-83-5-88.sslip.io/lab (starting a run needs the team's access code)
 
 ## Operate
 
@@ -50,7 +51,8 @@ minutes. Then use this index.
 |---|---|
 | [Operations runbook](runbooks/README.md) | Troubleshooting and recovery, by symptom |
 | [Alert runbook](runbooks/alerts.md) | Every alert: meaning, owner, triage, silencing, drill |
-| [Hosted staging](deployment/staging.md) and [ADR-002](architecture/ADR-002-hosted-staging.md) | Provisioning, auto-deploy and rollback, logs, backup, disaster recovery, secrets |
+| [Sign-in demo runbook](runbooks/signin-demo.md) | Showing passwordless sign-in on staging with the demo inbox |
+| [Hosted staging](deployment/staging.md) and [ADR-002](architecture/ADR-002-hosted-staging.md) | Provisioning, auto-deploy and rollback, two Coordinators with etcd, the failure lab, Grafana and Jaeger, logs, backup, disaster recovery, secrets |
 | [Hosted smoke suite](../tests/hosted/README.md) | End-to-end checks of a deployed environment |
 | [Security](security.md) | `LEDGERMESH_ENV`, route protection, scans |
 | [Logging](logging.md), [metrics](metrics.md), [tracing](tracing.md) | Structured logs, Prometheus and Grafana, OpenTelemetry and Jaeger |

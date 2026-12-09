@@ -36,8 +36,8 @@ The hosted application and guest demo are public at:
 https://34-83-5-88.sslip.io
 ```
 
-The public guest UI is the primary presentation path. Localhost is backup-only. Grafana and Jaeger are local observability tools; their screenshots are captured rehearsal evidence, not public staging endpoints.
+The public guest UI and the failure lab (`/lab`) are the primary presentation path. Localhost is backup-only. Grafana (`/grafana/`) and Jaeger (`/jaeger/`) also run on staging behind the team's viewer login; the committed screenshots are backup evidence.
 
 ## Local backup responsibilities
 
-If staging is unavailable, the operator starts `LEDGERMESH_ENV=local make infra-up`, starts the Coordinator, Wallet, Catalog, Ledger, Audit consumer, and Saga workers in separate terminals, and runs `LEDGERMESH_ENV=local make metrics-invariants` in its own terminal. No foreground worker command should prevent the remaining services from starting.
+If staging is unavailable, the operator starts `make infra-up` (which already runs the APIs), seeds the data, creates the Kafka topics, and starts the Saga workers, the audit consumer and `make metrics-invariants` in separate terminals, as in the [demo script](LM-044-demo-script.md#local-backup-setup). No foreground worker command should prevent the remaining services from starting.

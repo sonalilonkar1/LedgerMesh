@@ -11,6 +11,14 @@
 - [ ] All three Saga workers and the audit consumer are running.
 - [ ] Grafana, Prometheus, and Jaeger open before presenting.
 
+## Hosted staging
+
+- [ ] The latest `Deploy staging` run on `main` passed, including the hosted smoke suite.
+- [ ] https://34-83-5-88.sslip.io/demo: one 2PC redemption reaches `COMMITTED` and one Saga redemption reaches `COMPLETED`.
+- [ ] The presenter has the lab access code and the Grafana/Jaeger viewer login.
+- [ ] Each of the five `/lab` scenarios ends `passed` (allow for the 30 s cooldown between runs).
+- [ ] A lab transaction's trace link opens in Jaeger.
+
 ## Scenarios
 
 - [ ] Normal 2PC reaches `COMMITTED`.
