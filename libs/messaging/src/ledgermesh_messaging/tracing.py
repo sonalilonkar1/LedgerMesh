@@ -62,7 +62,7 @@ COMPENSATION_STATES = frozenset({"COMPENSATING", "COMPENSATED"})
 
 DISABLED_ENV = "OTEL_SDK_DISABLED"
 ENDPOINT_ENVS = ("OTEL_EXPORTER_OTLP_ENDPOINT", "OTEL_EXPORTER_OTLP_TRACES_ENDPOINT")
-UNTRACED_PATHS = "health,metrics"
+UNTRACED_PATHS = "health,metrics,leadership"
 
 _service_name: str | None = None
 
@@ -245,6 +245,13 @@ def trace_engine(engine: Any) -> Any:
     Spans are named ``<OPERATION> <database>`` (``UPDATE wallet``) and carry
     the statement text. Statements are parameterised, so values (balances,
     user ids) are not in the span.
+
+    A statement outside any span is not traced. That is idle background
+    polling (the recovery loop looking for work, outbox relays finding
+    nothing); real work runs inside a request, consumer, recovery or Saga
+    span, so its statements are still traced. Tracing the polling made
+    thousands of one-span traces a minute and pushed real traces out of
+    Jaeger's in-memory store within minutes.
     """
     sync_engine = getattr(engine, "sync_engine", engine)
     if tracing_disabled() or getattr(sync_engine, "_ledgermesh_traced", False):
@@ -252,6 +259,8 @@ def trace_engine(engine: Any) -> Any:
     database = sync_engine.url.database or "db"
 
     def start(conn, cursor, statement, parameters, context, executemany) -> None:
+        if not trace.get_current_span().get_span_context().is_valid:
+            return
         words = statement.split(None, 1)
         operation = words[0].upper() if words else "SQL"
         context._ledgermesh_span = tracer().start_span(

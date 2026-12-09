@@ -316,6 +316,6 @@ async function load() {
   if (requested && requested !== currentRunId) follow(requested);
 }
 
-$("access-form").addEventListener("submit", unlock);
+$("access-locked").addEventListener("submit", unlock);
 $("lock").addEventListener("click", lock);
 load();

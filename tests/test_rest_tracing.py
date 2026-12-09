@@ -114,5 +114,7 @@ def test_health_checks_are_not_traced(module):
     client = TestClient(importlib.import_module(module).app)
 
     assert client.get("/health").status_code == 200
+    # The gateway probes /leadership every few seconds to find the leader.
+    client.get("/leadership")
 
     assert [span for span in EXPORTER.get_finished_spans() if span.kind == SpanKind.SERVER] == []

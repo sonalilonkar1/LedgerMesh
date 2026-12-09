@@ -50,6 +50,19 @@ docs/demo/evidence/
 | `invariant-check.png` | Grafana invariant panel with checker running and zero violations |
 | `etcd-failover.png` | Leader takeover, fencing, reconciliation, and recovery assertions |
 
+### Failure lab on hosted staging (LM-058)
+
+Captured from https://34-83-5-88.sslip.io/lab on December 9, 2026 after the five scenarios were run on staging with `tests/hosted/test_failure_lab.py` (12 passed). Every run passed with a fresh invariant check that started after the run and found 0 violations.
+
+| File | Run id | Evidence |
+|---|---|---|
+| `lab-1-saga-duplicate.png` | `20261209T055418Z-saga-duplicate-028681` | Copied `wallet.commands` message discarded; points deducted exactly once |
+| `lab-2-saga-out-of-order.png` | `20261209T055540Z-saga-reorder-c3d34e` | Older Catalog commands replayed late; no state moved backward |
+| `lab-3-2pc-race.png` | `20261209T055649Z-2pc-race-f317ef` | 20 concurrent redemptions: 1 COMMITTED, 19 ABORTED, balance 1000 to 400 |
+| `lab-4-saga-race.png` | `20261209T055751Z-saga-race-348e7f` | 20 concurrent redemptions: 1 COMPLETED, 19 FAILED, balance 1000 to 400 |
+| `lab-5-coordinator-failover.png` | `20261209T055854Z-coordinator-failover-96fe6a` | Follower takes over with a larger fencing token; Wallet answers 409 to the old leader |
+| `lab-jaeger-2pc-race-trace.png` | `20261209T061333Z-2pc-race-12b490` | Jaeger on staging (viewer login): the committed redemption traced across Coordinator, Catalog and Wallet, 64 spans |
+
 ## Rehearsal checklist
 
 - [x] Public guest landing page opens.
