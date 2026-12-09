@@ -28,6 +28,11 @@
 # a cloud secret: it is generated on the machine the first time and kept from
 # the existing output file on every later render, so guest sessions survive a
 # redeploy. A file source may set it; if it does not, the same rule applies.
+# The failure scenario lab (LM-058) adds two more values handled the same way:
+# LEDGERMESH_OPERATOR_TOKEN (64 hex characters; lets the lab call the
+# Coordinators' operator-only step-down) and LAB_ACCESS_CODE (16 hex
+# characters, short enough to type; starts lab runs from the web page). Read
+# the code on the VM with `stack.sh lab-code`.
 #
 # The output (default /etc/ledgermesh/staging.env) is written atomically with
 # mode 0600, owned by root when run as root. Values are validated and never
@@ -117,7 +122,7 @@ read_file_source() {
     fi
     case "$key" in
       LEDGERMESH_SITE_ADDRESS | LEDGERMESH_TLS | COORDINATOR_DB_PASSWORD | WALLET_DB_PASSWORD | CATALOG_DB_PASSWORD | AUDIT_LEDGER_DB_PASSWORD | IDENTITY_DB_PASSWORD | WEB_SESSION_SECRET \
-        | LEDGERMESH_VIEWER_PASSWORD_HASH \
+        | LEDGERMESH_VIEWER_PASSWORD_HASH | LEDGERMESH_OPERATOR_TOKEN | LAB_ACCESS_CODE \
         | ALERT_SMTP_SMARTHOST | ALERT_SMTP_USERNAME | ALERT_SMTP_PASSWORD | ALERT_EMAIL_FROM | ALERT_EMAIL_CRITICAL | ALERT_EMAIL_WARNING)
         set_value "$key" "$value" ;;
       *) die "unexpected key in $path: $key" ;;
@@ -183,18 +188,26 @@ for key in "${PASSWORD_KEYS[@]}"; do
     fi
   done
 done
-# The guest demo's cookie-signing secret: given, else kept from the last
-# render, else generated here (64 hex characters).
-valid_session_secret() { [[ "$1" =~ ^[A-Za-z0-9._~-]{32,128}$ ]]; }
+# Machine-generated values: given, else kept from the last render, else
+# generated here. <key>:<random bytes>:<minimum length>
+GENERATED_KEYS=(WEB_SESSION_SECRET:32:32 LEDGERMESH_OPERATOR_TOKEN:32:32 LAB_ACCESS_CODE:8:12)
 previous_value() { sed -n "s/^$1=//p" "$OUT" | head -n 1; }
-if [[ -z "$(get_value WEB_SESSION_SECRET)" && -f "$OUT" ]]; then
-  set_value WEB_SESSION_SECRET "$(previous_value WEB_SESSION_SECRET)"
-fi
-if [[ -z "$(get_value WEB_SESSION_SECRET)" ]]; then
-  set_value WEB_SESSION_SECRET "$(od -An -tx1 -N32 /dev/urandom | tr -d ' \n')"
-fi
-valid_session_secret "$(get_value WEB_SESSION_SECRET)" \
-  || die "WEB_SESSION_SECRET must be 32-128 characters of [A-Za-z0-9._~-]"
+for spec in "${GENERATED_KEYS[@]}"; do
+  key="${spec%%:*}"
+  bytes="${spec#*:}"
+  bytes="${bytes%%:*}"
+  minimum="${spec##*:}"
+  if [[ -z "$(get_value "$key")" && -f "$OUT" ]]; then
+    set_value "$key" "$(previous_value "$key")"
+  fi
+  if [[ -z "$(get_value "$key")" ]]; then
+    set_value "$key" "$(od -An -tx1 -N"$bytes" /dev/urandom | tr -d ' \n')"
+  fi
+  [[ "$(get_value "$key")" =~ ^[A-Za-z0-9._~-]{$minimum,128}$ ]] \
+    || die "$key must be $minimum-128 characters of [A-Za-z0-9._~-]"
+done
+[[ "$(get_value WEB_SESSION_SECRET)" != "$(get_value LEDGERMESH_OPERATOR_TOKEN)" ]] \
+  || die "WEB_SESSION_SECRET and LEDGERMESH_OPERATOR_TOKEN must differ"
 
 [[ -n "$(get_value LEDGERMESH_VIEWER_PASSWORD_HASH)" ]] || die "LEDGERMESH_VIEWER_PASSWORD_HASH is missing"
 valid_bcrypt "$(get_value LEDGERMESH_VIEWER_PASSWORD_HASH)" \
@@ -235,7 +248,7 @@ tmp="$(mktemp "$out_dir/.staging.env.XXXXXX")"
 trap 'rm -f "$tmp"' EXIT
 {
   echo "# Rendered by infra/staging/render-env.sh. Contains secrets: do not copy or commit."
-  for key in LEDGERMESH_SITE_ADDRESS LEDGERMESH_TLS "${PASSWORD_KEYS[@]}" WEB_SESSION_SECRET; do
+  for key in LEDGERMESH_SITE_ADDRESS LEDGERMESH_TLS "${PASSWORD_KEYS[@]}" WEB_SESSION_SECRET LEDGERMESH_OPERATOR_TOKEN LAB_ACCESS_CODE; do
     printf '%s=%s\n' "$key" "$(get_value "$key")"
   done
   printf "%s='%s'\n" LEDGERMESH_VIEWER_PASSWORD_HASH "$(get_value LEDGERMESH_VIEWER_PASSWORD_HASH)"

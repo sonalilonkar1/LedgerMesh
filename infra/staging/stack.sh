@@ -23,7 +23,10 @@
 #                       credentials, and only inserts smoke-<run_id>-* rows.
 #   demo-rewards        Create the guest demo's demo-* rewards in the running
 #                       catalog container, and restock them when low (LM-051).
-#                       `up` runs it too.
+#                       `up` runs it too. Also seeds the failure lab's lab-*
+#                       rewards (LM-058), which the web app never lists.
+#   lab-code            Print the failure lab's access code (LM-058), to give
+#                       to the people running the demo. Run it on the VM only.
 #   restart             Restart every container (data is kept).
 #   down                Stop and remove the containers. Data on --data-dir is
 #                       kept; this script never deletes data.
@@ -96,7 +99,9 @@ SHARED_IMAGE_SERVICES=(
   "identity:identity:8005:identity-db:identity:identity"
 )
 DB_SERVICES=("${SERVICES[@]}" "${SHARED_IMAGE_SERVICES[@]}")
-WORKERS=(coordinator-saga wallet-saga catalog-saga audit-consumer)
+# The Coordinator's Saga worker runs inside each Coordinator, under its
+# leadership lease (LM-058), so it is not a container of its own.
+WORKERS=(wallet-saga catalog-saga audit-consumer)
 # Monitoring and alerting (LM-053). The exporters have no health check, like the workers.
 MONITORING_TIER=(prometheus alertmanager)
 EXPORTERS=(ops-exporter invariant-exporter)
@@ -104,8 +109,8 @@ EXPORTERS=(ops-exporter invariant-exporter)
 # it from their first request. Grafana (LM-034) starts after Prometheus.
 TRACING_TIER=(jaeger)
 DASHBOARD_TIER=(grafana)
-DATA_TIER=(kafka coordinator-db wallet-db catalog-db audit-ledger-db identity-db)
-GATEWAY_TIER=(coordinator wallet catalog audit-ledger mailpit identity web caddy)
+DATA_TIER=(kafka etcd coordinator-db wallet-db catalog-db audit-ledger-db identity-db)
+GATEWAY_TIER=(coordinator coordinator-b wallet catalog audit-ledger mailpit identity lab web caddy)
 PASSWORD_KEYS=(COORDINATOR_DB_PASSWORD WALLET_DB_PASSWORD CATALOG_DB_PASSWORD AUDIT_LEDGER_DB_PASSWORD IDENTITY_DB_PASSWORD)
 
 die() {
@@ -126,7 +131,7 @@ phase() {
 }
 
 usage() {
-  sed -n '2,58p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'
+  sed -n '2,60p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'
 }
 
 field() {
@@ -230,7 +235,7 @@ compose() {
 
 prepare_dirs() {
   local dir
-  for dir in kafka postgres/coordinator postgres/wallet postgres/catalog postgres/audit-ledger postgres/identity caddy/data caddy/config prometheus alertmanager/config alertmanager/data; do
+  for dir in kafka etcd postgres/coordinator postgres/wallet postgres/catalog postgres/audit-ledger postgres/identity caddy/data caddy/config prometheus alertmanager/config alertmanager/data; do
     mkdir -p "$DATA_DIR/$dir"
   done
   if [[ "$(id -u)" == "0" ]]; then
@@ -513,7 +518,7 @@ verify_health() {
     [[ "$name" == *-run-* ]] && continue
     health="$(container_health "$name")"
     case "$service" in
-      coordinator-saga | wallet-saga | catalog-saga | audit-consumer | ops-exporter | invariant-exporter) continue ;;
+      wallet-saga | catalog-saga | audit-consumer | ops-exporter | invariant-exporter) continue ;;
     esac
     [[ "$health" == "healthy" ]] || die "$service is $health"
     echo "ok  $service healthy"
@@ -697,7 +702,7 @@ collect_logs() {
       die "redaction failed for $key; the bundle was not written"
     fi
   done
-  for key in ALERT_SMTP_PASSWORD WEB_SESSION_SECRET LEDGERMESH_VIEWER_PASSWORD_HASH; do
+  for key in ALERT_SMTP_PASSWORD WEB_SESSION_SECRET LEDGERMESH_VIEWER_PASSWORD_HASH LEDGERMESH_OPERATOR_TOKEN LAB_ACCESS_CODE; do
     value="$(env_value "$key")"
     [[ -n "$value" ]] || continue
     LM_REDACT="$value" find "$work" -type f -exec perl -pi -e 's/\Q$ENV{LM_REDACT}\E/[REDACTED]/g' {} +
@@ -772,6 +777,11 @@ case "$COMMAND" in
   collect-logs) resolve_images optional; collect_logs "${CMD_ARGS[0]:-}" ;;
   fixtures) resolve_images optional; create_fixtures "${CMD_ARGS[0]:-}" ;;
   demo-rewards) resolve_images optional; create_demo_rewards ;;
+  lab-code)
+    code="$(env_value LAB_ACCESS_CODE)"
+    [[ -n "$code" ]] || die "LAB_ACCESS_CODE is missing from $ENV_FILE (re-render it with render-env.sh)"
+    echo "$code"
+    ;;
   restart) resolve_images optional; compose restart ;;
   down) resolve_images optional; compose down --remove-orphans ;;
   *) usage >&2; die "unknown command: $COMMAND" ;;

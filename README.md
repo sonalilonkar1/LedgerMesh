@@ -91,6 +91,8 @@ LedgerMesh has a public demo. No account, email or password is needed.
 
 The guest session lasts one hour and belongs to your browser only: other visitors cannot see your wallet or your redemptions. **End demo** finishes it early. To keep the demo fair, each session can make up to 20 redemptions.
 
+**Failure scenario lab:** https://34-83-5-88.sslip.io/lab runs fixed failures against the live system (a duplicated or reordered Saga message, 20 redemptions racing for one balance with 2PC or Sagas, and a Coordinator failover) and shows the checks, the transactions and a fresh invariant check. Anyone can watch; starting a run needs the lab access code from the team. See [the web interface guide](docs/web.md#failure-scenario-lab-lm-058).
+
 **Run the demo locally:**
 
 ```bash

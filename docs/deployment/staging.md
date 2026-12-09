@@ -37,13 +37,17 @@ Every commit on `main` whose images are published is deployed automatically (LM-
 ## 1. Architecture
 
 ```text
-Internet ──TCP 80/443──▶ caddy ──proxy──▶ coordinator :8000, wallet :8001, catalog :8002, audit-ledger :8003, web :8080
-        (edge: egress, Caddy only)   (internal)      │
+Internet ──TCP 80/443──▶ caddy ──proxy──▶ coordinator + coordinator-b :8000 (leader only), wallet :8001,
+        (edge: egress, Caddy only)   (internal)  catalog :8002, audit-ledger :8003, web :8080, lab :8090
+                                                     │
                                          backend (internal: no egress, no ports)
                                                      │
-              kafka :19092 ◀── coordinator-saga, wallet-saga, catalog-saga, audit-consumer
+              kafka :19092 ◀── wallet-saga, catalog-saga, audit-consumer (the Coordinator's Saga worker runs inside the leader)
+              etcd :2379 (Coordinator leader election, LM-058)
               coordinator-db, wallet-db, catalog-db, audit-ledger-db (PostgreSQL 17, :5432)
 ```
+
+- **Two Coordinators (LM-058):** `coordinator` and `coordinator-b` run the same image and settings. They elect a leader through `etcd` ([docs/leadership.md](../leadership.md)). Only the leader runs the recovery loop and the Saga worker, and only the leader answers `GET /leadership` with 200, so Caddy sends Coordinator traffic to whichever one is leader (`lb_policy first`, health check on `/leadership`). If the leader stops, the other takes over within about 10 seconds. `etcd` is a single node: it gives real failover between the two Coordinators, not high availability of the VM.
 
 - **Firewall:** only TCP 80 and 443 are open to the internet. TCP 22 is open only to Google's IAP range `35.235.240.0/20`. The VM uses its own VPC, `ledgermesh-staging`, not the `default` network.
 - **Containers** (`infra/staging/compose.yaml`): Kafka, five PostgreSQL databases, four APIs, four Kafka consumers, the web app (landing page and guest demo, §15), the Identity Service with its Mailpit demo inbox (sign-in, §15), monitoring (§17), Jaeger and Grafana (§18) and Caddy. Only Caddy has host ports. Every container has `restart: unless-stopped`, CPU and memory limits, and `json-file` logs capped at 5 × 10 MB.
@@ -53,6 +57,7 @@ Internet ──TCP 80/443──▶ caddy ──proxy──▶ coordinator :8000,
   | Path under `/var/lib/ledgermesh` | Contents |
   |---|---|
   | `kafka/` | Kafka log directory (owned by UID 1000, the `apache/kafka` user) |
+  | `etcd/` | etcd data. Keep it: its revision is the Coordinator's fencing token, and a fresh etcd starts the count again, so a Participant could reject the new leader's tokens as stale |
   | `postgres/<service>/` | One PostgreSQL data directory per service |
   | `caddy/data`, `caddy/config` | Certificates and the ACME account, kept so restarts do not request new certificates |
   | `releases/` | Release records, bundles, `current`, `last-known-good` and `history.jsonl` (LM-049, [§4.2](#42-release-records-and-last-known-good)) |
@@ -76,6 +81,8 @@ Caddy (`infra/staging/Caddyfile`) forwards only these routes. Everything else, i
 | `GET /`, `GET /demo`, `GET /static/{demo.js,ui.js,polling.js,styles.css}` | Web app: landing page and guest demo (§15) |
 | `POST /api/guest-sessions`, `GET` and `DELETE /api/guest-sessions/current` | Web app: start, read and end a guest session |
 | `GET /api/rewards`, `POST /api/demo/redemptions`, `GET /api/demo/redemptions/{transaction_id}` | Web app: the guest's rewards, redemptions and their status |
+| `GET /lab`, `GET /static/{lab.js,lab-view.js}` | Web app: failure scenario lab page (§15.1) |
+| `GET /api/lab`, `POST` and `DELETE /api/lab/access`, `POST` and `GET /api/lab/runs`, `GET /api/lab/runs/{run_id}` | Web app: lab scenarios and access state, the access code, and runs |
 | `GET /signin`, `GET /auth/verify`, `GET /static/signin.js` | Web app: sign-in page, where the emailed link lands (LM-052) |
 | `POST /api/auth/login-requests`, `POST /api/auth/verify`, `POST /api/auth/logout`, `GET /api/me` | Web app, which forwards to the private Identity Service |
 | `/inbox`, `/inbox/*` (viewer login, else 401) | Mailpit sign-in demo inbox (LM-052, [runbook](../runbooks/signin-demo.md)) |
@@ -297,7 +304,7 @@ It runs automatically after every deploy and rollback (`.github/workflows/hosted
 
 Each run first creates its own fixtures on the VM (`deploy.sh fixtures <run_id>`, run by the smoke workflow over IAP SSH). It uses the running release's `fixtures.py`, piped into the running `wallet` and `catalog` containers, so each service's rows are written with that service's own credentials and nothing leaves the containers. Only `smoke-<run_id>-*` rows are inserted, with a plain `INSERT` (a reused run id fails), and the script refuses unless `LEDGERMESH_ENV` is `staging`, `local` or `test`. When `expected_revision` is given, the workflow also runs `remote.sh status --expect <sha>` first. It also checks out that commit, so the tests in `tests/hosted/` come from the deployed release and match its `fixtures.py` even when `main` has moved on. Without `expected_revision` (a manual run), the tests come from the workflow's own commit. The fixture step takes the VM's deploy lock, which waits (bounded) for a running deploy, promote or rollback, so a manual run cannot make one of them fail.
 
-When it fails, open the run's `hosted-smoke-<run_id>` artifact: `junit.xml` and `diagnostics.json` (per scenario: transaction and correlation ids, the statuses seen while polling, audit events, final balances; only public API data). Then look the transaction up on the VM (§7), for example `stack.sh logs coordinator-saga | grep <transaction_id>`.
+When it fails, open the run's `hosted-smoke-<run_id>` artifact: `junit.xml` and `diagnostics.json` (per scenario: transaction and correlation ids, the statuses seen while polling, audit events, final balances; only public API data). Then look the transaction up on the VM (§7), for example `stack.sh logs coordinator coordinator-b | grep <transaction_id>` (the Saga worker runs in whichever Coordinator is leader).
 
 ## 6. Stop, start and cost
 
@@ -321,7 +328,7 @@ DC="sudo docker compose -p ledgermesh-staging -f /opt/ledgermesh/staging/compose
 
 $S ps                                 # state, health and restarts of every container
 $S logs --tail 200 coordinator        # one service (also: wallet-saga, kafka, caddy, ...)
-$S logs --follow coordinator-saga
+$S logs --follow coordinator coordinator-b   # the leader also runs the Saga worker
 $S collect-logs /tmp/ledgermesh-logs.tgz   # every service's logs with passwords redacted (checked)
 ```
 
@@ -356,7 +363,8 @@ Before resolving a prepared transaction by hand, follow `infra/README.md` ("Prep
 | A migration fails | The output of that `alembic` run; the schema is left at the last successful revision |
 | `verify health` waits on HTTPS | `$S logs caddy`: certificate issuance needs ports 80 and 443 reachable from the internet and the sslip.io name resolving to the VM's IP. If Let's Encrypt fails, Caddy retries and can fall back to its other default issuer. |
 | A worker keeps restarting | `$S logs <worker>`: usually the database or Kafka was unavailable |
-| Redemptions stay `REQUESTED` | `coordinator-saga` logs and consumer-group lag |
+| Redemptions stay `REQUESTED` | The leader's logs (`coordinator` or `coordinator-b`), consumer-group lag, and whether there is a leader at all: `$S logs etcd` |
+| Every Coordinator route returns 502 or 503 | No Coordinator is leader. `$S logs etcd`, then `$S logs coordinator coordinator-b` for `leadership` lines |
 
 ## 8. Backup and reset
 
@@ -401,6 +409,7 @@ Keep `caddy/` so the certificate is not requested again. `infra/scripts/seed.py`
 - No container can read the secrets itself: only Caddy is on a Docker network with internet egress, and the startup script installs a `DOCKER-USER` iptables rule that rejects container traffic to the metadata server `169.254.169.254`, so no container can obtain the VM service account's token (`stack.sh verify egress` checks both).
 - Docker passes the passwords to containers as environment variables, so anyone with root or Docker access on the VM can read them: the named admins. The deploy service account used by the GitHub workflows has neither: it can only run the deploy agent as root, and the agent deploys only commits on `main` (§12).
 - `WEB_SESSION_SECRET` signs the guest demo's session cookies. It is not in Secret Manager: `render-env.sh` generates it on the VM the first time and keeps it from the existing `staging.env` on every later render, so guest sessions survive a redeploy. To rotate it, delete its line from `/etc/ledgermesh/staging.env` and redeploy; every open guest session ends. `collect-logs` redacts it like the passwords.
+- `LEDGERMESH_OPERATOR_TOKEN` and `LAB_ACCESS_CODE` (LM-058) are generated and kept the same way. The operator token protects the Coordinator's step-down route, which only the `lab` container calls over `backend`; it must differ from `WEB_SESSION_SECRET`. The lab access code unlocks the failure scenario lab (§15.1); `stack.sh lab-code` prints it. Rotate either by deleting its line and redeploying. `collect-logs` redacts both.
 - The viewer login for Grafana and Jaeger is a bcrypt hash in the secret `ledgermesh-staging-viewer-password-hash`, read by `render-env.sh` like the passwords. How to create and rotate it is in §18.
 - There is no GHCR token: the packages are public. If they become private, add a secret `ledgermesh-staging-ghcr-read-token` holding a token with only `read:packages`, grant the VM service account access to it, and run `docker login ghcr.io` from it before pulling (see `infra/IMAGES.md`, "Pulling from a staging host").
 
@@ -569,6 +578,19 @@ The web app (`services/web`, LM-051) serves the public landing page at `/` and a
 - **Rollback:** the Caddyfile and compose file are part of each release bundle (`deploy.sh`), so rolling back restores the matching web app and gateway routes.
 - **Check:** `stack.sh verify health` fetches `https://<site>/` and expects the landing page.
 - **Sign-in (LM-052):** `/signin` lets a visitor sign in with an email link; the guest demo never needs it. The web app forwards to `identity` (Coordinator image, port 8005, `backend` and `proxy` networks, 0.5 CPU and 256 MB), which has its own `identity-db` (0.5 CPU, 512 MB, data in `postgres/identity`) and is migrated by `stack.sh` with the other services. Every sign-in email goes to `mailpit` (pinned `v1.33.1`, 0.25 CPU, 128 MB, in-memory, no ports), whose UI Caddy serves at `/inbox/` behind the same viewer login as Grafana and Jaeger (§18). `stack.sh verify health` also checks that `/signin` is served and that `/inbox/` is `401` without the login. How it works and the demo script: [runbooks/signin-demo.md](../runbooks/signin-demo.md).
+
+### 15.1 Failure scenario lab (LM-058)
+
+`/lab` runs fixed failure scenarios against the real staging stack and shows the evidence: Saga duplicate and reorder (a Kafka command replayed), 2PC and Saga races (20 redemptions at once against one balance), and Coordinator failover (the leader steps down, the other Coordinator takes over with a larger fencing token, and a request with the old token gets 409). See [docs/web.md](../web.md#failure-scenario-lab-lm-058).
+
+- **Container:** `lab` (`services.lab.app.main`, port 8090) runs from the Coordinator image. It is on `backend` (Kafka, to capture and replay commands) and `proxy` (the APIs). Caddy never routes to it; only the web app calls it.
+- **Access:** anyone can read the page and past runs. Starting a run needs the access code: `sudo bash /opt/ledgermesh/staging/stack.sh lab-code` on the VM. Entering it sets a signed, HTTP-only, `SameSite=Strict` cookie for two hours. Codes are limited to 5 tries a minute per IP, starts to 3 a minute.
+- **Limits:** one run at a time, then a 30 second cooldown. Each run makes a new `guest-*` wallet and uses only the `lab-sticker` and `lab-headphones` rewards, which `demo_rewards.py` keeps stocked and the demo hides.
+- **Result:** `passed` only when every check passed and a successful invariant check (LM-031) that started after the run ended found no violations; `unverified` when no fresh invariant result came within 45 seconds; `failed` or `error` otherwise.
+- **Traces:** each transaction links to `https://<site>/jaeger/trace/<trace_id>` (`LAB_TRACE_URL`), which opens behind the viewer login (§18).
+- **Hosted check:** with `LEDGERMESH_HOSTED_BASE_URL=https://<site>`, `LEDGERMESH_HOSTED_LAB_CODE` (from `stack.sh lab-code`) and, for the trace check, `LEDGERMESH_HOSTED_VIEWER_PASSWORD` set in your shell, `uv run pytest tests/hosted/test_failure_lab.py` runs all five scenarios on staging (about ten minutes) and prints the run ids ([hosted suite](../../tests/hosted/README.md)). Keep the code out of issues, PRs, logs and screenshots.
+- **Failover run:** the old leader stays out of the election for 30 seconds, then rejoins as follower. Coordinator requests during the switch can fail for a few seconds.
+- **Runs** are kept in memory (the last 50); a redeploy clears them. Lab wallets and redemptions are kept like guest data.
 
 ## 16. Known limitations
 

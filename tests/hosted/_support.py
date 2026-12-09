@@ -158,6 +158,8 @@ class Settings:
     artifacts: Path
     # Optional viewer password (LEDGERMESH_HOSTED_VIEWER_PASSWORD); kept out of repr.
     viewer_password: str | None = field(default=None, repr=False)
+    # Optional failure lab access code (LEDGERMESH_HOSTED_LAB_CODE, LM-058); kept out of repr.
+    lab_code: str | None = field(default=None, repr=False)
     # A token for identifiers that need no fixtures (idempotency keys, probes).
     token: str = field(default_factory=lambda: uuid.uuid4().hex[:12])
 
@@ -216,6 +218,7 @@ def load_settings(environ: dict[str, str] | None = None) -> Settings | None:
         closed_ports=_ports(env.get("LEDGERMESH_HOSTED_CLOSED_PORTS")),
         artifacts=Path(env.get("LEDGERMESH_HOSTED_ARTIFACTS", "") or "artifacts/hosted-smoke"),
         viewer_password=env.get("LEDGERMESH_HOSTED_VIEWER_PASSWORD", "") or None,
+        lab_code=env.get("LEDGERMESH_HOSTED_LAB_CODE", "").strip() or None,
     )
 
 

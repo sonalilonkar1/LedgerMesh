@@ -84,6 +84,8 @@ def test_render_from_file_writes_a_private_file_and_prints_no_values(tmp_path):
     assert stat.S_IMODE(out.stat().st_mode) == 0o600
     rendered = rendered_values(out)
     secret = rendered.pop("WEB_SESSION_SECRET")
+    operator_token = rendered.pop("LEDGERMESH_OPERATOR_TOKEN")
+    lab_code = rendered.pop("LAB_ACCESS_CODE")
     assert rendered == {
         "LEDGERMESH_SITE_ADDRESS": "localhost",
         "LEDGERMESH_TLS": "internal",
@@ -91,7 +93,7 @@ def test_render_from_file_writes_a_private_file_and_prints_no_values(tmp_path):
         # Single-quoted: Docker Compose would otherwise expand the `$` in it.
         "LEDGERMESH_VIEWER_PASSWORD_HASH": f"'{VIEWER_HASH}'",
     }
-    for value in (*PASSWORDS.values(), secret):
+    for value in (*PASSWORDS.values(), secret, operator_token, lab_code):
         assert value not in result.stdout + result.stderr
 
 
@@ -117,6 +119,45 @@ def test_render_generates_the_guest_session_secret_once_and_keeps_it(tmp_path):
     other = tmp_path / "other.env"
     run("render-env.sh", "--source", f"file:{source}", "--out", str(other))
     assert rendered_values(other)["WEB_SESSION_SECRET"] != secret
+
+
+def test_render_generates_the_lab_secrets_once_and_keeps_them(tmp_path):
+    # LM-058: the operator token (Coordinator step-down) and the lab access
+    # code are generated on the machine and kept across renders, like the
+    # guest session secret.
+    source = write_env(tmp_path / "source.env")
+    out = tmp_path / "staging.env"
+
+    assert run("render-env.sh", "--source", f"file:{source}", "--out", str(out)).returncode == 0
+    first = rendered_values(out)
+    assert run("render-env.sh", "--source", f"file:{source}", "--out", str(out)).returncode == 0
+    second = rendered_values(out)
+
+    assert re.fullmatch(r"[0-9a-f]{64}", first["LEDGERMESH_OPERATOR_TOKEN"])
+    assert re.fullmatch(r"[0-9a-f]{16}", first["LAB_ACCESS_CODE"])
+    for key in ("LEDGERMESH_OPERATOR_TOKEN", "LAB_ACCESS_CODE"):
+        assert second[key] == first[key]
+    assert first["LEDGERMESH_OPERATOR_TOKEN"] != first["WEB_SESSION_SECRET"]
+
+
+def test_render_rejects_a_short_lab_code(tmp_path):
+    source = write_env(tmp_path / "source.env", LAB_ACCESS_CODE="short")
+    out = tmp_path / "staging.env"
+
+    result = run("render-env.sh", "--source", f"file:{source}", "--out", str(out))
+
+    assert result.returncode != 0
+    assert "LAB_ACCESS_CODE must be 12-128 characters" in result.stderr
+    assert "short" not in result.stdout + result.stderr
+    assert not out.exists()
+
+
+def test_stack_prints_the_lab_code_only_on_request():
+    text = (STAGING / "stack.sh").read_text()
+    assert "lab-code)" in text
+    assert 'echo "$code"' in text
+    # And never in a log bundle.
+    assert "LEDGERMESH_OPERATOR_TOKEN LAB_ACCESS_CODE; do" in text
 
 
 def test_render_uses_a_given_guest_session_secret(tmp_path):

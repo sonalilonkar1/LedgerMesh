@@ -28,6 +28,9 @@ environment by itself: every hosted test is skipped unless
 | `test_signin.py::test_a_presenter_signs_in_with_the_link_from_the_demo_inbox` | only with `LEDGERMESH_HOSTED_VIEWER_PASSWORD`: requests a link, finds the email in the demo inbox, checks the link points at the public site, signs in (`HttpOnly`, `Secure` cookie), sees the account in `/api/me`, gets `400` when the link is used again, and signs out |
 | `test_gateway.py::test_observability_needs_the_viewer_login` | `/grafana` and `/jaeger` (and paths under them) answer 401 without the viewer login or with a wrong password |
 | `test_gateway.py::test_the_viewer_login_opens_grafana_as_a_viewer`, `test_the_viewer_login_opens_jaeger_with_traces` | only with `LEDGERMESH_HOSTED_VIEWER_PASSWORD`: the login opens Grafana as a Viewer that cannot create anything, the LM-034 dashboard is there, and Jaeger has Coordinator spans |
+| `test_failure_lab.py` | LM-058: `/lab`, `lab.js` and `lab-view.js` are served; `/api/lab` lists the five scenarios and says a code is needed; starting a run without the code is `403`; a wrong code is `403` and sets no cookie; an unknown run is `404`; the lab service's and the Coordinators' leadership routes are the gateway's empty 404 |
+| `test_failure_lab.py::test_a_scenario_passes_with_a_fresh_invariant_check` | only with `LEDGERMESH_HOSTED_LAB_CODE`: unlocks the lab (`HttpOnly`, `Secure`, `SameSite=Strict` cookie) and runs Saga duplicate, Saga reorder, 2PC race, Saga race and Coordinator failover one after another (about ten minutes: one run at a time, 30 s apart). Each must end `passed`, every check passed, with a **fresh** invariant check (it started after the run ended) and 0 violations, and every transaction linking to `/jaeger/trace/<trace_id>`. The failover run must show the Wallet's `409` for the old leader's token. The run ids are printed |
+| `test_failure_lab.py::test_the_lab_trace_links_open_in_jaeger_with_the_viewer_login` | with the lab code and `LEDGERMESH_HOSTED_VIEWER_PASSWORD`: a lab trace link is `401` without the login, opens with it, and Jaeger has that trace with its `POST /v1/redemptions` span |
 | `test_redemptions.py::test_running_revision` | **skipped with the reason**: `/health` reports no revision; the workflows check it on the VM |
 
 **Why 2PC is skipped.** `POST /v1/redemptions` only records `REQUESTED`
@@ -124,6 +127,7 @@ coordinator, the run stops at once with one message saying so.
 | `LEDGERMESH_HOSTED_WAIT_SECONDS` | Budget for one wait (default 120). |
 | `LEDGERMESH_HOSTED_CLOSED_PORTS` | Ports that must refuse TCP connections (default `22,2019,3000,4317,4318,5432,8000-8003,9090,9092,9093,14269,16686,19092,29092,29093`), or `none`. |
 | `LEDGERMESH_HOSTED_VIEWER_PASSWORD` | Optional: the Grafana and Jaeger viewer password (user `viewer`). Without it only the 401 checks run. The workflow passes the `staging` environment secret `STAGING_VIEWER_PASSWORD`. Never written to the diagnostics. |
+| `LEDGERMESH_HOSTED_LAB_CODE` | Optional: the failure lab's access code, from `sudo bash /opt/ledgermesh/staging/stack.sh lab-code` on the VM. Without it only the public lab checks run; with it the five scenarios run (about ten minutes). Not in the deploy workflow, so a deploy's smoke stays quick. Never paste it into an issue, a PR, a log or a screenshot; never written to the diagnostics. |
 | `LEDGERMESH_HOSTED_ARTIFACTS` | Where `junit.xml` and `diagnostics.json` go (default `artifacts/hosted-smoke`). |
 
 ## Diagnostics

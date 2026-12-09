@@ -1,12 +1,13 @@
 # Web interface (LM-011, LM-051)
 
-The web app has three pages:
+The web app has four pages:
 
 | Page | What |
 |---|---|
 | `/` | The public landing page: what LedgerMesh does, and a **Try Demo** button |
 | `/demo` | The guest demo: a temporary guest account with 1,000 demo points. Redeem rewards with **Two-Phase Commit** or a **Saga**, and watch each redemption's status and timeline |
 | `/console` | The developer console: pick one of the seeded users and redeem as them. Not public in staging |
+| `/lab` | The failure scenario lab (LM-058): run a fixed failure against the real stack and see the evidence. See [below](#failure-scenario-lab-lm-058) |
 
 ```bash
 make infra-up
@@ -68,6 +69,56 @@ The page doesn't hard-code the list of states. Final states are shown as succeed
 
 Locally, Saga redemptions in the demo need the Saga workers running, the same as the console (see above).
 
+## Failure scenario lab (LM-058)
+
+`/lab` lets a visitor start one of five fixed failure scenarios against the running stack and watch what happens. Nothing is typed in except the access code: no free-form fault, no chosen user, no chosen topic.
+
+| Scenario | Fault | Passes when |
+|---|---|---|
+| Saga duplicate | the run's "deduct points" command on `wallet.commands` is sent again with the same event id | the redemption is `COMPLETED`, points are deducted once, no transition repeats |
+| Saga reorder | two Saga redemptions of the same reward; after the Catalog handled both "reserve" commands on `catalog.commands`, copies are sent again, newer first | both `COMPLETED`, no state moves backward or repeats, points deducted once per redemption |
+| 2PC race | 20 2PC redemptions of `lab-headphones` (600) at once on a 1,000-point wallet | exactly 1 `COMMITTED`, the rest fail cleanly, balance 400, stock down by one |
+| Saga race | the same with Sagas | exactly 1 `COMPLETED`, the rest fail cleanly, balance 400, stock down by one |
+| Coordinator failover | a 2PC redemption is started, then the leader Coordinator gives up its etcd lease and stays out of the election for 30 s | the other Coordinator leads with a larger fencing token, the in-flight redemption finishes, a new one commits, and the Wallet rejects the old token with 409 |
+
+Every run creates its own new `guest-*` wallet with 1,000 points and uses only the `lab-sticker` and `lab-headphones` rewards, which the demo's reward list hides.
+
+**Result.** A run ends as:
+- `passed`: every check passed, and a successful invariant check (LM-031) that **started after the run ended** found no violations. A check that was already running when the run ended does not count, even if it finished later: it may have read the databases before the run's last writes. The exporter publishes both times (`ledgermesh_invariant_check_last_success_started_timestamp_seconds` and `..._last_success_timestamp_seconds`), and the page shows them with the run's end time;
+- `unverified`: the checks passed, but no fresh invariant result came within 45 seconds;
+- `failed`: a check failed or the invariant check found violations;
+- `error`: the run could not be carried out (a service unavailable, the Kafka message never seen). The invariants are then marked skipped.
+
+The page shows the fault that was injected, each check with its expected and actual value, the transactions with their final states and links to their traces (when `LAB_TRACE_URL` is set), the invariant result, the step log, and recent runs.
+
+**How it is built.** The runs happen in a separate internal service, `services/lab` (port 8090), never exposed by the gateway. The web app forwards to it:
+
+| Web app path | What |
+|---|---|
+| `GET /api/lab` | the scenarios, and whether this browser may start runs |
+| `POST /api/lab/access`, `DELETE /api/lab/access` | enter the access code (sets the `ledgermesh_lab` cookie: signed, HTTP-only, `SameSite=Strict`, two hours), or forget it |
+| `POST /api/lab/runs` | start a run (`{"scenario_id": ...}`); needs the cookie. **429** with `Retry-After` while a run is going or for 30 s after one |
+| `GET /api/lab/runs`, `GET /api/lab/runs/{run_id}` | recent runs and one run's evidence; public |
+
+- One run at a time across all visitors, then a 30 s cooldown. Runs are kept in memory (the last 50).
+- 5 code attempts and 3 run starts a minute per client IP.
+- The replays use Kafka directly: the lab reads the run's own message (filtered by its wallet's key), sends a copy, and waits until the consumer group has committed past it.
+- The failover scenario calls the Coordinator's `POST /internal/v1/leadership/step-down` ([leadership](leadership.md#step-down-lm-058)) with the operator token.
+- The page polls a running run with `setTimeout`, slowing down the longer it runs. The display rules are in `static/lab-view.js`, tested by `services/web/tests/lab.test.mjs`.
+
+| Setting | Where | |
+|---|---|---|
+| `LAB_URL` | web | the lab service. Unset: the page says the lab is off |
+| `LAB_ACCESS_CODE` | web | at least 12 characters. **Required** outside `local` and `test`; locally, unset means no code is needed |
+| `COORDINATOR_URL` | web | may list several Coordinators, comma-separated; the web app tries the next on 503 or a connection error |
+| `LAB_COORDINATOR_URLS` | lab | `name=url,...` for every Coordinator |
+| `LEDGERMESH_OPERATOR_TOKEN` | lab, coordinator | protects the step-down route outside `local` and `test` |
+| `LAB_INVARIANTS_URL` | lab | the invariant exporter's `/metrics` |
+| `LAB_TRACE_URL` | lab | optional trace link template containing `{trace_id}` |
+| `KAFKA_BOOTSTRAP_SERVERS`, `WALLET_URL`, `CATALOG_URL` | lab | |
+
+**Locally:** the failover scenario needs leadership on and both Coordinators (`docker compose -f infra/compose.yaml --profile leadership-demo up -d`), the Saga scenarios need the Saga workers, and every scenario needs the invariant exporter (`make metrics-invariants`) and the lab rewards. Then run `make run-lab` and start the web app with `LAB_URL=http://localhost:8090`. In staging see [staging §15.1](deployment/staging.md#151-failure-scenario-lab-lm-058).
+
 ## Sign in (LM-052)
 
 `/signin` lets a visitor sign in with an emailed one-time link; the top bar of the landing page and the demo links to it. The guest demo never needs it. The app forwards to the Identity Service ([authentication.md](authentication.md)) at `IDENTITY_URL` (default `http://localhost:8005`):
@@ -106,3 +157,5 @@ Stack traces and internal details are written to this app's log, never to the re
 - forwarded problems, hidden 5xx bodies, unreachable services, and unexpected errors with no trace or secrets in the response.
 
 `services/web/tests/test_guest.py` covers the guest demo: signed and tampered cookies, expiry, one guest unable to read another's wallet or redemptions, the rate limits and the redemption cap (including a replayed cookie, concurrent redemptions and retries), the required secret outside local and test, and the happy path from **Try Demo** to a finished redemption.
+
+`services/web/tests/test_lab.py` covers the lab pages and routes: the access code and cookie, the rate limits, input checks, failover between Coordinators, and hiding `lab-*` rewards. `services/lab/tests/test_lab.py` covers the lab service with fake services: each scenario's pass and fail paths, the run store's single run and cooldown, and the invariant freshness rule, including a check that overlaps the run's end. `tests/hosted/test_failure_lab.py` checks the lab on a deployed site, and with `LEDGERMESH_HOSTED_LAB_CODE` runs all five scenarios there ([hosted suite](../tests/hosted/README.md)).

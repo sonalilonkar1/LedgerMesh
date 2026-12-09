@@ -10,7 +10,9 @@ database credentials (the same way as fixtures.py):
 
 Rules:
 
-- Only ``demo-*`` rewards are written; no other row is read or changed.
+- Only ``demo-*`` rewards and the failure lab's ``lab-*`` rewards (LM-058)
+  are written; no other row is read or changed. The web app never lists
+  ``lab-*`` rewards: the lab redeems them from fresh lab wallets only.
 - A missing demo reward is inserted. An existing one keeps its history.
 - Restock: when a demo reward falls below ``RESTOCK_BELOW`` available units,
   ``total_inventory`` and ``available_inventory`` both grow by the same amount,
@@ -35,6 +37,7 @@ from dataclasses import dataclass
 
 ALLOWED_ENVIRONMENTS = frozenset({"staging", "local", "test"})
 PREFIX = "demo-"
+LAB_PREFIX = "lab-"
 # A guest has 1,000 points and at most 20 redemptions of up to 5 units each;
 # new guests are rate-limited per client. A million units lasts a long time,
 # and every deploy restocks.
@@ -61,6 +64,11 @@ REWARDS = (
     DemoReward("demo-earbuds", "Wireless earbuds", 900),
     # The guest demo's failure case (LM-051): always sold out.
     DemoReward("demo-hoodie", "Limited edition hoodie", 300, stock=0),
+    # Failure scenario lab (LM-058, services/lab/app/registry.py). A lab wallet
+    # has 1,000 points: the race scenarios redeem 600-point headphones, so
+    # exactly one of 20 concurrent requests can succeed.
+    DemoReward("lab-sticker", "Lab sticker", 100),
+    DemoReward("lab-headphones", "Lab headphones", 600),
 )
 
 
@@ -77,8 +85,8 @@ def require_environment() -> str:
 def ensure(url: str | None = None) -> dict[str, list[str]]:
     """Insert missing demo rewards and restock low ones, in one transaction."""
     require_environment()
-    if not all(reward.reward_id.startswith(PREFIX) for reward in REWARDS):
-        raise ValueError(f"every demo reward id must start with {PREFIX}")
+    if not all(reward.reward_id.startswith((PREFIX, LAB_PREFIX)) for reward in REWARDS):
+        raise ValueError(f"every demo reward id must start with {PREFIX} or {LAB_PREFIX}")
 
     # Imported here so the pure parts above work without the service code.
     from sqlalchemy import create_engine, func, insert, select, update
