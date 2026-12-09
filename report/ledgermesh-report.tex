@@ -585,8 +585,8 @@ and under each restart-type fault. Means of 3 trials with min/max whiskers.}
 
 \subsection{Availability and recovery under faults}
 Fig.~\ref{fig:faults} and Fig.~\ref{fig:faultlatency} show the restart-type
-faults. The Kafka outage is the only like-for-like comparison. Neither mode
-lost accepted requests (acceptance 1.000 and 0.997), and the Kafka outage,
+faults. The Kafka outage is the only like-for-like comparison. In both modes nearly
+all requests were accepted (acceptance 1.000 and 0.997), and the Kafka outage,
 from injection until healthy, lasted about 20\,s in both (Fig.~\ref{fig:faults}b), but the latency of
 the two modes diverged: \twopc{} does not use Kafka on its critical path, so its
 latency stayed at 0.12\,s, while Saga redemptions waited for the broker and
@@ -646,8 +646,8 @@ retry counter stayed at zero in every cell.
 
 \subsection{Summary}
 \twopc{} returned outcomes sooner and avoided compensation when a scarce
-resource was contested; its blocking cost was small at this scale. Saga matched
-\twopc{}'s throughput, held no cross-service locks and kept accepting requests
+resource was contested; its blocking cost was small at this scale. Saga, which does not hold
+cross-service locks, matched \twopc{}'s throughput and kept accepting requests
 during a Kafka outage, but delayed outcomes by the outage length and spent many
 compensations when steps lost a race. Which to prefer depends on whether the
 caller needs the outcome quickly and on how expensive undoing a step is.
@@ -673,7 +673,7 @@ is also stored with the redemption row so that the Saga worker and the
 the client's trace.
 
 Thirteen Prometheus alert rules~\cite{prometheusdocs} cover service and
-dependency outages, server error rate, Kafka lag, Saga failure spikes, a
+dependency outages, server error rate, Kafka lag, redemption failure spikes, a
 prepared transaction older than 120\,s, a compensation backlog, dead-letter
 growth, invariant violations, a stalled invariant checker, failed alert
 delivery and a watchdog heartbeat. Each rule has an owner label and is unit
@@ -788,7 +788,7 @@ contention. At the scale we tested, \twopc{}'s blocking cost was small, which
 suggests that for a short, two-participant workflow such as a redemption,
 \twopc{} is a reasonable choice when the caller needs the outcome quickly; Saga
 is preferable when callers can accept an asynchronous result and services must
-stay independent of each other's availability.
+stay independent of each other's availability (our runs did not test this).
 
 \section*{Acknowledgment}
 The authors thank the CMPE 273 instructor and teaching staff at San Jos\'e
