@@ -1,4 +1,4 @@
-.PHONY: install format lint test check contracts-check contracts-compat run-coordinator run-coordinator-saga run-lab run-wallet run-wallet-saga run-catalog run-catalog-saga run-ledger run-audit-consumer infra-up infra-status infra-smoke infra-logs infra-down infra-reset db-upgrade db-downgrade db-reset db-test test-2pc test-2pc-integration db-seed db-baseline db-prepared-list db-prepared-clean images-build images-check staging-images-local staging-local-env staging-local-up staging-local-verify staging-local-logs staging-local-down staging-local-reset staging-provision-dry-run metrics-invariants metrics-ops alerts-check staging-monitoring-sync metrics-open etcd-smoke etcd-minority-smoke k8s-up k8s-smoke k8s-down experiment-matrix security-scan security-deps security-secrets security-images run-identity identity-e2e mail-ui staging-local-deploy staging-local-promote staging-local-rollback staging-local-status staging-local-fixtures hosted-smoke
+.PHONY: install format lint test check contracts-check contracts-compat run-coordinator run-coordinator-saga run-lab run-wallet run-wallet-saga run-catalog run-catalog-saga run-ledger run-audit-consumer infra-up infra-status infra-smoke infra-logs infra-down infra-reset db-upgrade db-downgrade db-reset db-test test-2pc test-2pc-integration db-seed db-baseline db-prepared-list db-prepared-clean images-build images-check staging-images-local staging-local-env staging-local-up staging-local-verify staging-local-logs staging-local-down staging-local-reset staging-provision-dry-run metrics-invariants metrics-ops alerts-check staging-monitoring-sync metrics-open etcd-smoke etcd-minority-smoke k8s-up k8s-smoke k8s-down experiment-matrix security-scan security-deps security-secrets security-images run-identity identity-e2e mail-ui staging-local-deploy staging-local-promote staging-local-rollback staging-local-status staging-local-fixtures hosted-smoke report report-figures report-clean
 
 COMPOSE_FILE ?= infra/compose.yaml
 COMPOSE := docker compose -f $(COMPOSE_FILE)
@@ -333,3 +333,14 @@ k8s-smoke:
 
 k8s-down:
 	bash infra/k8s/kind-down.sh
+
+# LM-054: IEEE-format project report (report/README.md). Needs a TeX Live
+# install with IEEEtran and latexmk; the figures need matplotlib.
+report:
+	cd report && latexmk -pdf -interaction=nonstopmode -halt-on-error ledgermesh-report.tex
+
+report-figures:
+	uv run --with matplotlib python report/figures/make_figures.py
+
+report-clean:
+	cd report && latexmk -c ledgermesh-report.tex

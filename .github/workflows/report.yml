@@ -1,0 +1,57 @@
+name: report
+
+# LM-054: build the IEEE-format project report from report/ and check that the
+# PDF opens and embeds every font. The built PDF is uploaded as an artifact.
+
+on:
+  pull_request:
+    paths:
+      - "report/**"
+      - ".github/workflows/report.yml"
+  push:
+    branches: [main]
+    paths:
+      - "report/**"
+      - ".github/workflows/report.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: Build report PDF
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+
+      - name: Install TeX Live
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -y -q --no-install-recommends \
+            latexmk texlive-latex-base texlive-latex-recommended \
+            texlive-latex-extra texlive-fonts-recommended texlive-publishers \
+            texlive-pictures poppler-utils
+
+      - name: Build
+        run: make report
+
+      - name: Check the PDF opens and every font is embedded
+        run: |
+          pdfinfo report/ledgermesh-report.pdf
+          pdffonts report/ledgermesh-report.pdf
+          if pdffonts report/ledgermesh-report.pdf | awk 'NR>2 && $(NF-4)!="yes"' | grep .; then
+            echo "Fonts above are not embedded" >&2
+            exit 1
+          fi
+          if grep -E "^!|Citation .* undefined|Reference .* undefined" report/ledgermesh-report.log; then
+            echo "LaTeX errors or unresolved references" >&2
+            exit 1
+          fi
+
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: ledgermesh-report
+          path: report/ledgermesh-report.pdf

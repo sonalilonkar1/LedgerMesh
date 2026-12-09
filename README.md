@@ -6,8 +6,9 @@ A redemption spans independently owned Wallet, Rewards Catalog, Coordinator, and
 
 All planned features, the 2PC versus Saga experiments and their analysis are
 complete, and every commit on `main` is deployed to the hosted staging site
-and checked by the hosted smoke suite. The one deliverable still open is the
-IEEE-format project report (LM-054). The [documentation index](docs/README.md)
+and checked by the hosted smoke suite. The final IEEE-format project report
+(LM-054) is [`report/ledgermesh-report.pdf`](report/ledgermesh-report.pdf),
+built from source with `make report`. The [documentation index](docs/README.md)
 lists every guide.
 The [known limitations](docs/limitations.md) page lists what LedgerMesh does
 not do, and the status of every stretch goal.
@@ -18,6 +19,7 @@ Start with the [documentation index](docs/README.md). The most-used pages:
 
 - [Architecture overview and sequence diagrams](docs/architecture/overview.md): the components, the 2PC and Saga flows, recovery, and leadership, as built
 - [API and event reference](docs/api-and-events.md): every route, port, Kafka topic and event type
+- [Project report (IEEE format, PDF)](report/ledgermesh-report.pdf): the final scholarly report; sources and build in [report/](report/README.md)
 - [Experiments](docs/experiments/README.md): how to reproduce the 2PC versus Saga results, with commands and expected output
 - [Operations runbook](docs/runbooks/README.md): troubleshooting and recovery
 - [Known limitations and stretch status](docs/limitations.md)
@@ -140,6 +142,7 @@ LedgerMesh/
 │   ├── experiments/        LM-036 results, LM-037 analysis, how to reproduce
 │   ├── runbooks/           troubleshooting and recovery, alert runbook
 │   └── limitations.md      known limitations and stretch status
+├── report/               IEEE-format project report (LaTeX sources, figures, built PDF)
 ├── infra/
 │   ├── compose.yaml        the local stack
 │   ├── k8s/                Kubernetes manifests (kind)

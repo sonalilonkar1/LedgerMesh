@@ -1,0 +1,802 @@
+% LedgerMesh: CMPE 273 project report (LM-054), IEEE conference format.
+% Build: make report   (see report/README.md)
+\documentclass[conference]{IEEEtran}
+\IEEEoverridecommandlockouts
+
+\usepackage[T1]{fontenc}
+\usepackage{cite}
+\usepackage{graphicx}
+\usepackage{booktabs}
+\usepackage{multirow}
+\usepackage{array}
+\usepackage{xcolor}
+\usepackage{relsize}
+\usepackage{tikz}
+\usetikzlibrary{positioning,arrows.meta,fit,backgrounds,calc,shapes.geometric}
+\usepackage[hyphens]{url}
+\usepackage[hidelinks,pdfusetitle]{hyperref}
+
+\newcommand{\code}[1]{\texttt{\smaller #1}}
+\newcommand{\twopc}{2PC}
+\newcommand{\repourl}{\url{https://github.com/sonalilonkar1/LedgerMesh}}
+\newcommand{\stagingurl}{\url{https://34-83-5-88.sslip.io}}
+
+\hypersetup{
+  pdftitle={LedgerMesh: Comparing Two-Phase Commit and Sagas for Distributed Rewards Redemption},
+  pdfauthor={Shailen, Sonali Lonkar, Shirisha Gujja, Deven},
+  pdfkeywords={distributed transactions, two-phase commit, saga, microservices, Kafka, fault injection}
+}
+
+\begin{document}
+
+\title{LedgerMesh: Comparing Two-Phase Commit and Sagas for Distributed Rewards Redemption}
+
+\author{
+\IEEEauthorblockN{Shailen, Sonali Lonkar, Shirisha Gujja, and Deven}
+\IEEEauthorblockA{Department of Computer Engineering, San Jos\'e State University\\
+San Jos\'e, CA, USA\\
+CMPE 273: Enterprise Distributed Systems, Fall 2026}
+}
+
+\maketitle
+
+\begin{abstract}
+A rewards redemption must deduct a member's points and reserve a unit of
+inventory that live in two independently owned services. If one step succeeds
+and the other does not, a customer is charged without a reward or a reward is
+oversold. LedgerMesh is a working rewards-redemption system that implements the
+same workflow twice: once with Two-Phase Commit (\twopc{}) over PostgreSQL
+prepared transactions, and once as a Saga over Kafka with compensating actions.
+Both modes share the same services, data, idempotency rules and six correctness
+invariants, so that they can be compared under identical load and faults. We
+describe the architecture, how each mode handles duplicate and reordered
+messages, races and partial failures, and the measures that make recovery safe,
+including etcd leader leases and fencing tokens. In a matrix of 48 trials across
+9 configurations, the invariant checker found no violation and every
+transaction reached a terminal state. At baseline both modes delivered the same
+successful throughput (3.05 versus 3.14 redemptions per second), but \twopc{}
+reached an outcome in 0.10\,s against 0.76\,s for Saga, and 0.12\,s against
+7.92\,s during a Kafka outage. When 20 users raced for one remaining unit, Saga
+ran 73 compensations per trial and took 64 to 73\,s to drain, while \twopc{}
+rejected the losers at prepare time and settled in 4 to 6\,s. The results are
+preliminary, from a single host at small scale.
+\end{abstract}
+
+\begin{IEEEkeywords}
+distributed transactions, two-phase commit, saga pattern, microservices,
+idempotency, transactional outbox, fault injection, fencing tokens
+\end{IEEEkeywords}
+
+% ---------------------------------------------------------------------------
+\section{Introduction}
+\label{sec:intro}
+
+Loyalty programs run by retailers, airlines and banks let members spend points
+on rewards. Behind one button press, a redemption changes two pieces of state
+that belong to different teams and databases: the member's point balance and
+the reward's inventory. Microservice architectures give each service its own
+database~\cite{richardson2018microservices,laigner2021microservices}, which
+removes the single local transaction that would otherwise keep those changes
+atomic. A crash, a timeout or two concurrent requests can then leave the
+system in a state that no single service can see is wrong: points deducted
+with no reward, a reward allocated twice, or a refund applied twice.
+
+Two families of techniques address this. Atomic commitment protocols, of
+which Two-Phase Commit (\twopc{}) is the classic
+example~\cite{gray1978notes,bernstein1987concurrency}, make all participants
+commit or all abort, at the price of holding locks while a participant waits
+for the decision. The Saga pattern~\cite{garciamolina1987sagas} gives up
+isolation: it runs a sequence of local transactions and, when a later step
+fails, undoes earlier ones with compensating transactions. Practitioner
+literature recommends Sagas for microservices~\cite{richardson2018microservices,helland2007life},
+but the cost of that choice is rarely measured on the same system.
+
+\subsection{Problem statement}
+We ask what each approach costs on one system, with the same services, data
+and faults. Concretely, LedgerMesh must (i) never violate six correctness
+invariants (Section~\ref{sec:invariants}) under retries, duplicates, reordering,
+races, crashes and recovery, in either mode, and (ii) let us measure
+correctness, availability, latency, blocking, compensation frequency and
+recovery time for both modes under a fixed, repeatable experiment matrix.
+
+\subsection{Contributions}
+\begin{itemize}
+\item A rewards-redemption system with four business services, each owning its
+PostgreSQL database, that runs every redemption either as \twopc{} or as a
+Kafka Saga, selected per request (Sections~\ref{sec:arch}--\ref{sec:impl}).
+\item A uniform set of safeguards for duplicates, reordering, races and
+partial failure: idempotency keys, an inbox and a transactional outbox,
+optimistic version checks, presumed-abort recovery, and fencing tokens from an
+etcd leader lease (Section~\ref{sec:faults}).
+\item A fault and load harness with an invariant checker, and 48 trials that
+compare the two modes; all data, charts and commands are in the
+repository~\cite{ledgermeshrepo} (Sections~\ref{sec:method}--\ref{sec:results}).
+\end{itemize}
+
+The source code is at \repourl{}, and the hosted staging deployment, with a
+guest demo and a failure-scenario lab, is at \stagingurl{}.
+
+% ---------------------------------------------------------------------------
+\section{Background and Related Work}
+\label{sec:related}
+
+\paragraph*{Atomic commitment}
+In \twopc{}~\cite{gray1978notes}, a coordinator asks every participant to
+\emph{prepare}; a participant that votes YES must be able to commit later even
+after a crash, so it makes its changes durable and keeps its locks. Only when
+all vote YES does the coordinator durably decide COMMIT; otherwise it decides
+ABORT. A prepared participant cannot decide alone, so a coordinator failure
+blocks it until the coordinator recovers; Skeen showed that any commit protocol
+that tolerates such failures needs an extra round~\cite{skeen1981nonblocking},
+and Gray and Lamport generalised commit to a consensus
+problem~\cite{gray2006consensus}. The presumed-abort optimisation of
+R*~\cite{mohan1986rstar} lets a recovering coordinator abort any transaction
+for which it finds no decision record. PostgreSQL exposes the participant side
+of \twopc{} as \code{PREPARE TRANSACTION} and \code{COMMIT PREPARED}~\cite{pg2pc}.
+
+\paragraph*{Sagas}
+Garcia-Molina and Salem introduced Sagas for long-lived
+transactions~\cite{garciamolina1987sagas}: a sequence $T_1,\dots,T_n$ of local
+transactions with compensations $C_1,\dots,C_{n-1}$, such that either all $T_i$
+run or a prefix runs followed by the matching compensations in reverse. Sagas
+offer no isolation, so intermediate states are visible and
+must be guarded by the application. Helland argues that at scale, applications
+must work with entities, idempotent messages and no distributed
+transactions~\cite{helland2007life}; Richardson catalogues orchestrated Sagas
+and the transactional outbox for microservices~\cite{richardson2018microservices}.
+Laigner \textit{et al.} found that practitioners frequently lack
+transactional guarantees across microservices and handle consistency ad
+hoc~\cite{laigner2021microservices}.
+
+\paragraph*{Messaging, idempotency and concurrency}
+Kafka provides partitioned, replicated logs with per-partition
+ordering~\cite{kreps2011kafka}; with at-least-once delivery the consumer must be
+an \emph{idempotent receiver}~\cite{hohpe2003eip}. Optimistic concurrency
+control~\cite{kung1981optimistic} detects conflicting updates with a version
+check instead of holding locks.
+
+\paragraph*{Leadership and fencing}
+Leases~\cite{gray1989leases} bound how long a node may act as leader, and a
+consensus store such as etcd, built on Raft~\cite{ongaro2014raft}, issues
+them with linearizable reads~\cite{etcddocs}. Because a lease holder can pause
+past its expiry, downstream resources must reject requests carrying an older
+\emph{sequencer} or fencing token~\cite{burrows2006chubby,kleppmann2017ddia}.
+
+\paragraph*{Observability}
+Distributed tracing follows a request across services~\cite{sigelman2010dapper};
+LedgerMesh uses OpenTelemetry~\cite{otelspec} with W3C Trace
+Context~\cite{w3ctracecontext}, and Prometheus with Alertmanager for metrics and
+alerts~\cite{prometheusdocs}.
+
+LedgerMesh does not propose a new protocol. Its contribution is a side-by-side
+implementation of both classic approaches with the same safeguards, and a
+measured comparison under identical faults.
+
+% ---------------------------------------------------------------------------
+\section{Architecture and Correctness Invariants}
+\label{sec:arch}
+
+\begin{figure*}[t]
+\centering
+\resizebox{\textwidth}{!}{%
+\begin{tikzpicture}[
+  font=\footnotesize,
+  svc/.style={draw, rounded corners=2pt, fill=blue!6, minimum width=24mm, minimum height=8mm, align=center},
+  wrk/.style={draw, rounded corners=2pt, fill=orange!10, minimum width=24mm, minimum height=8mm, align=center},
+  db/.style={draw, cylinder, shape border rotate=90, aspect=0.18, fill=gray!10, minimum width=17mm, minimum height=9mm, align=center},
+  topic/.style={draw, fill=white, minimum width=36mm, minimum height=5mm, font=\scriptsize\ttfamily},
+  ext/.style={draw, dashed, rounded corners=2pt, minimum width=22mm, minimum height=8mm, align=center},
+  sync/.style={-{Stealth[length=2mm]}, thick, blue!60!black},
+  async/.style={-{Stealth[length=2mm]}, thick, orange!80!black, dashed},
+  plain/.style={-{Stealth[length=1.6mm]}, gray!60!black}
+]
+% clients and coordinator
+\node[ext] (web) at (0,2.4) {Web app (BFF)\\guest demo, failure lab};
+\node[ext] (load) at (0,0.4) {Locust load and\\fault harness};
+\node[svc] (coord) at (4.2,1.4) {Coordinator API\\(leader)};
+\node[ext] (etcd) at (4.2,3.6) {etcd, 3 members\\lease, fencing token};
+\node[db] (cdb) at (4.2,-0.6) {coordinator\\DB};
+\node[wrk] (csaga) at (4.2,-2.6) {Coordinator Saga\\worker + outbox};
+% participants: API, DB, Saga worker per row
+\node[svc] (wallet) at (10.0,2.8) {Wallet API};
+\node[db]  (wdb)    at (13.4,2.8) {wallet DB};
+\node[wrk] (wsaga)  at (16.8,2.8) {Wallet Saga\\worker};
+\node[svc] (catalog) at (10.0,0.6) {Catalog API};
+\node[db]  (kdb)     at (13.4,0.6) {catalog DB};
+\node[wrk] (ksaga)   at (16.8,0.6) {Catalog Saga\\worker};
+% Kafka
+\node[topic] (t1) at (10.0,-1.9) {wallet.commands / results};
+\node[topic] (t2) at (10.0,-2.6) {catalog.commands / results};
+\node[topic] (t3) at (10.0,-3.3) {redemption.events};
+\begin{scope}[on background layer]
+\node[draw, rounded corners, fill=orange!4, fit=(t1)(t2)(t3), inner sep=4pt] (kafka) {};
+\end{scope}
+\node[font=\scriptsize\bfseries, anchor=south west] at (kafka.north west) {Kafka};
+\node[wrk] (audit) at (13.4,-4.2) {Audit consumer};
+\node[db]  (adb)   at (16.8,-4.2) {audit ledger\\DB};
+% edges
+\draw[plain] (web.east) -- (coord.west);
+\draw[plain] (load.east) -- (coord.west);
+\draw[plain] (coord) -- (cdb);
+\draw[plain, <->] (coord) -- (etcd);
+\draw[plain] (csaga) -- (cdb);
+\draw[sync] (coord.east) -- node[pos=0.5, above, sloped, font=\scriptsize]{prepare / commit / abort} (wallet.west);
+\draw[sync] (coord.east) -- node[pos=0.5, below, sloped, font=\scriptsize]{quote; prepare / commit / abort} (catalog.west);
+\draw[plain] (wallet) -- (wdb);
+\draw[plain] (catalog) -- (kdb);
+\draw[plain] (wsaga) -- (wdb);
+\draw[plain] (ksaga) -- (kdb);
+\draw[async, <->] (csaga.east) -- node[above, font=\scriptsize]{commands, results} (kafka.west |- csaga.east);
+\draw[async, <->] (t1.east) -- (18.6,-1.9) |- (wsaga.east);
+\draw[async, <->] (t2.east) -| (ksaga.south);
+\draw[async] (t3.east) -- ++(0.35,0) |- (audit.west);
+\draw[plain] (audit) -- (adb);
+% legend
+\draw[sync] (-1.2,-3.5) -- (-0.4,-3.5) node[right, black, font=\scriptsize]{\twopc{}: synchronous HTTP};
+\draw[async] (-1.2,-4.0) -- (-0.4,-4.0) node[right, black, font=\scriptsize]{Saga: Kafka via outbox and inbox};
+\node[anchor=west, font=\scriptsize] at (-1.2,-4.5) {Each service owns one PostgreSQL database.};
+\end{tikzpicture}}
+\caption{LedgerMesh components. In \twopc{} mode the Coordinator calls the
+Wallet and Catalog APIs over HTTP and each participant holds a PostgreSQL
+prepared transaction. In Saga mode the Coordinator Saga worker exchanges
+commands and results with separate Wallet and Catalog Saga workers through
+Kafka. Every service writes only its own database. The Identity service, which
+handles optional sign-in, and the monitoring stack are omitted.}
+\label{fig:arch}
+\end{figure*}
+
+\subsection{Services and ownership}
+Fig.~\ref{fig:arch} shows the components. The \emph{Redemption Coordinator}
+records every redemption and its state transitions and runs it in the mode the
+client chose. The \emph{Wallet} service owns balances, deductions and refunds;
+the \emph{Rewards Catalog} owns inventory, reservations and releases; the
+\emph{Audit Ledger} keeps an append-only history. Each has its own PostgreSQL
+database and no service reads another's. Wallet, Catalog and the Coordinator
+each run an HTTP API and a separate Saga worker process over the same
+database. All services are written in Python with FastAPI and SQLAlchemy. A
+shared messaging library provides the Kafka envelope, an inbox, a
+transactional outbox, retry and dead-letter handling, metrics and tracing.
+
+A client sends \code{POST /v1/redemptions} with an \code{Idempotency-Key}
+header and a \code{coordination\_mode} of \code{two\_phase\_commit} or
+\code{saga}. In both modes the request only records the redemption as
+\code{REQUESTED} and returns HTTP 202; the workflow runs in the background and
+the client polls its status.
+
+\subsection{State machines}
+In \twopc{} mode a redemption moves
+\code{REQUESTED}$\to$\allowbreak{}\code{PREPARING}$\to$\allowbreak{}\code{COMMIT\_DECIDED}$\to$\allowbreak{}\code{COMMITTED},
+or through \code{ABORT\_DECIDED} to \code{ABORTED}. In Saga mode it moves
+\code{REQUESTED}$\to$\allowbreak{}\code{DEDUCTING\_POINTS}$\to$\allowbreak{}\code{POINTS\_DEDUCTED}$\to$\allowbreak{}%
+\code{RESERVING\_INVENTORY}$\to$\allowbreak{}\code{COMPLETED}; a rejected deduction leads to
+\code{FAILED}, and a rejected reservation to
+\code{COMPENSATING}$\to$\allowbreak{}\code{COMPENSATED}. The allowed edges are a fixed
+table in the Coordinator, every transition is stored as a row, and a database
+check constraint keeps \twopc{} rows out of Saga states and vice versa.
+Terminal states never change.
+
+\subsection{Correctness invariants}
+\label{sec:invariants}
+The architecture decision record fixes six invariants that must hold after
+normal execution, retries, crashes and recovery:
+\begin{IEEEdescription}[\IEEEsetlabelwidth{INV-06}]
+\item[INV-01] Every wallet balance is non-negative.
+\item[INV-02] Inventory is non-negative and allocations never exceed the stock.
+\item[INV-03] A deduction, refund, reservation or release changes state at
+most once per transaction and operation.
+\item[INV-04] A redemption reaches exactly one terminal outcome.
+\item[INV-05] A successful redemption has exactly one deduction and exactly one
+allocation.
+\item[INV-06] After recovery, an unsuccessful redemption leaves no unmatched
+deduction or allocation.
+\end{IEEEdescription}
+In addition, no PostgreSQL prepared transaction may be left behind
+(\code{prepared\_leak}). An invariant checker evaluates all of these across the
+four databases; it runs after every experiment trial and continuously as a
+Prometheus exporter.
+
+% ---------------------------------------------------------------------------
+\section{2PC and Saga Implementations}
+\label{sec:impl}
+
+\subsection{Two-Phase Commit}
+The Coordinator first obtains a price quote from the Catalog, then sends
+\emph{prepare} to the Wallet and then to the Catalog. Each participant applies
+its change with a version check and executes \code{PREPARE TRANSACTION} with a
+name derived from the transaction ID, which keeps the change and its row locks
+durable across a participant crash~\cite{pg2pc}. A participant votes NO with
+\code{state: ABORTED} for insufficient points or stock, an unknown reward, a
+changed price, a lost optimistic race or a lock timeout; any non-200 response,
+timeout or failed quote also counts as NO. Only after both votes does the
+Coordinator write \code{COMMIT\_DECIDED} or \code{ABORT\_DECIDED} to its
+database, and only then does it send the decision. The terminal state and an
+outbox row for the audit event are written in one transaction, so an Audit
+Ledger outage cannot block or reverse an outcome.
+
+A recovery loop, run every 5\,s by the leader, drives every non-terminal
+\twopc{} row: it starts \code{REQUESTED} rows, applies presumed
+abort~\cite{mohan1986rstar} to rows found in \code{PREPARING} (prepares are
+never repeated), and resends the stored decision for rows in
+\code{COMMIT\_DECIDED} or \code{ABORT\_DECIDED}. Commit and abort are idempotent
+on the participants, and an abort that arrives before its prepare leaves an
+\code{ABORTED} record so that a late prepare votes NO. Participants never time
+out a prepared transaction on their own: this is the blocking that \twopc{}
+accepts, and an alert fires if one is older than 120\,s.
+
+\subsection{Saga}
+The Coordinator Saga worker polls \code{REQUESTED} Saga rows, obtains a quote,
+and in one local transaction moves the row to \code{DEDUCTING\_POINTS} and
+writes a \code{wallet.deduct\_points} command to its outbox. The Wallet Saga
+worker consumes it and, in one transaction, deducts the points, records the
+message in its inbox and writes a \code{wallet.points\_deducted} result to its
+outbox. The Coordinator then sends \code{catalog.reserve\_inventory}, and the
+Catalog worker answers with \code{inventory\_reserved} or
+\code{reservation\_rejected}. A rejected reservation moves the saga to
+\code{COMPENSATING} and issues \code{wallet.refund\_points}; the refund result
+completes it as \code{COMPENSATED}. Because the reservation that failed changed
+nothing, only the refund is needed. A rejected deduction ends in \code{FAILED}
+with nothing to undo. Every transition is published as an event that the Audit
+Ledger applies in version order.
+
+Commands are keyed by the aggregate (user or reward), so commands for one
+wallet or one reward are applied in partition order~\cite{kreps2011kafka}.
+Results and audit events are keyed by transaction ID.
+
+% ---------------------------------------------------------------------------
+\section{Duplicates, Reordering, Races, Failures and Recovery}
+\label{sec:faults}
+
+Table~\ref{tab:hazards} summarises how each hazard is handled in each mode.
+
+\begin{table}[t]
+\caption{How each hazard is handled}
+\label{tab:hazards}
+\centering
+\footnotesize
+\setlength{\tabcolsep}{3pt}
+\begin{tabular}{@{}>{\raggedright\arraybackslash}p{13mm}>{\raggedright\arraybackslash}p{34mm}>{\raggedright\arraybackslash}p{34mm}@{}}
+\toprule
+Hazard & \twopc{} & Saga \\
+\midrule
+Client retry & \multicolumn{2}{>{\raggedright\arraybackslash}p{70mm}}{\code{Idempotency-Key} with a unique constraint; the same key returns the same redemption} \\
+Duplicate message & Idempotent prepare/commit/abort keyed by transaction ID & Inbox row in the same transaction as the business change; stored outcomes \\
+Reordering & Abort-before-prepare record forces a NO vote & Step and \code{causation\_id} matching; stale results ignored; audit applies by version \\
+Race on balance or stock & Row locks held from prepare; version check; bounded prepare slots & Version check per local transaction; loser compensated \\
+Participant failure & Vote NO or timeout $\to$\allowbreak{} abort; prepared state survives restart & Kafka redelivery; retry topics, then dead-letter topic \\
+Coordinator crash & Durable decision; presumed abort; resend decisions & State and outbox in one transaction; resume from stored state \\
+Stale leader & \multicolumn{2}{>{\raggedright\arraybackslash}p{70mm}}{etcd lease; fencing token checked by Wallet and Catalog} \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\subsection{Duplicates}
+Kafka delivers at least once, so every consumer is an idempotent
+receiver~\cite{hohpe2003eip}: the business change, the inbox row for the message
+and any outgoing events are written in one local transaction, and Kafka offsets
+are committed only after it commits. A redelivered message finds its inbox row
+and has no further effect (INV-03). On the \twopc{} side, participant
+operations are keyed by transaction ID and repeat their stored result.
+
+\subsection{Reordering}
+The Coordinator accepts a Saga result only if its \code{causation\_id} names the
+current command and its correlation ID, workflow step, aggregate and fencing
+token match. A result for an earlier step or a finished saga is ignored;
+anything else unexpected is sent to the dead-letter topic. Terminal states
+never change, so late events cannot alter an outcome (INV-04).
+
+\subsection{Races}
+Concurrent redemptions against one balance or one unit are serialised by
+optimistic version checks~\cite{kung1981optimistic} and database constraints
+(INV-01, INV-02). In \twopc{} the winner's prepared transaction holds its row
+locks until the decision, so a competing prepare waits up to a 5\,s lock
+timeout and then votes NO. Load testing exposed that prepares waiting on such
+locks could exhaust a participant's connection pool, leaving transactions
+undecided; each participant now admits a bounded number of concurrent
+prepares (four by default), and the contention experiments were run after
+that fix.
+
+\subsection{Partial failure and retries}
+A handler that fails transiently gets up to three attempts in process with
+backoff, is then republished to a \code{.retry} topic up to five times, and finally
+moved to a \code{.dlq} topic. Permanent errors and invalid envelopes go to the
+dead-letter topic directly. In \twopc{}, a participant that is unreachable at
+prepare time counts as a NO vote; one that is unreachable at commit time keeps
+the redemption in \code{COMMIT\_DECIDED} until recovery delivers the decision.
+
+\subsection{Leadership and fencing}
+Coordinators compete for an etcd key under a 9\,s lease renewed every 2\,s; the
+key's \code{create\_revision} is the fencing token. Only the leader accepts
+redemptions, runs \twopc{} recovery and runs the Saga worker. Wallet and Catalog
+remember the highest token seen and reject lower ones, with HTTP 409 for
+\twopc{} and a \code{stale\_fencing\_token} rejection for Saga commands. A
+compensation rejected for that reason is reissued under the current term at most
+five times. As in other systems~\cite{kleppmann2017ddia}, this protects the
+participants only after they have seen the newer token, and writes to the
+Coordinator's own database are not fenced. An end-to-end test cuts the leader
+off from all three etcd members and checks that a follower takes over with a larger token, finishes
+the in-flight \twopc{} redemption exactly once, and that a participant rejects
+the old leader's token with HTTP 409.
+
+% ---------------------------------------------------------------------------
+\section{Experimental Methodology}
+\label{sec:method}
+
+\subsection{Harness}
+A load and fault harness drives Locust~\cite{locustdocs} closed-loop users
+against the Coordinator API, injects scheduled faults, waits for every accepted
+redemption to settle, and runs the invariant checker. Before each trial it
+resets all databases to the seed data, in which the default user can afford
+exactly 100 successful redemptions of the default reward. A matrix runner
+repeats each configuration and mode three times and snapshots the Prometheus
+metrics of every API and Saga worker before and after each trial.
+
+\subsection{Matrix}
+Table~\ref{tab:matrix} lists the nine configurations. Each trial ran 30\,s with
+5 users and 1--2\,s think time; the two contention presets use 20 users and
+their own target, and a 180\,s settle limit. Restart-type faults start at 10\,s
+and last 5\,s. Event faults duplicate or reorder Kafka messages for 10\,s and
+apply to Saga only.
+
+\begin{table}[t]
+\caption{Experiment matrix (3 trials per cell, 48 trials)}
+\label{tab:matrix}
+\centering
+\footnotesize
+\setlength{\tabcolsep}{3pt}
+\begin{tabular}{@{}lll@{}}
+\toprule
+Configuration & Fault or workload & Modes \\
+\midrule
+baseline & none & both \\
+coordinator-kill & kill Coordinator API at 10\,s for 5\,s & both \\
+wallet-pause & pause Wallet API at 10\,s for 5\,s & both \\
+catalog-stop & stop Catalog API at 10\,s for 5\,s & both \\
+kafka-kill & kill Kafka at 10\,s for 5\,s & both \\
+balance-race & 20 users, one 150-point balance & both \\
+last-unit-race & 20 users, one remaining unit & both \\
+duplicate-results & duplicate \code{wallet.results} for 10\,s & Saga \\
+reorder-commands & reorder \code{wallet.commands} for 10\,s & Saga \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\subsection{Metrics}
+\emph{Correctness} is the fraction of trials in which the checker ran, found no
+violation and every transaction reached a terminal state; a trial that could not
+be checked counts as unverified, never as a pass. \emph{Acceptance rate} is
+accepted over attempted requests. \emph{Successful throughput} is successful
+redemptions per second over the load and settle window. \emph{Latency} is the
+mean time from request to terminal state (s). \emph{Blocking} is the mean time a
+\twopc{} prepared transaction held its locks (s). \emph{Compensations} counts
+Saga compensations started per trial. \emph{Outage} is the time from injecting a
+restart fault until the service is healthy again, and \emph{time to healthy}
+the part after the cleanup command (s). \emph{Settle time} is the time from the
+end of load until every accepted redemption is terminal (s).
+
+\subsection{Comparability}
+The harness faults Docker Compose services. In \twopc{} those are the
+participants; in Saga they are only the HTTP APIs, because the Saga workers run
+as separate host processes that are never faulted. The \code{coordinator-kill},
+\code{wallet-pause} and \code{catalog-stop} pairs are therefore labelled
+\emph{not comparable}: they test participant failure for \twopc{} and only API
+availability for Saga. Only \code{kafka-kill} hits shared infrastructure. In the
+contention presets, Saga answers with a fast 202, so the same closed-loop users
+offer Saga three to four times as many requests; those pairs are labelled
+\emph{not comparable} for latency.
+
+\subsection{Reproducibility}
+The published set combines three runs, each from a clean checkout at a
+recorded commit (\code{d5484ba}, \code{018b446}, \code{003b803}). Two cells were
+re-run after fixes; the 12 replaced trials and their reasons are listed in the
+manifest, and no row was edited. All 48 trials are valid. Per-trial results,
+summary statistics, the manifest and the analysis are committed under
+\code{docs/experiments/}, the raw Locust and fault logs are archived
+separately~\cite{lm036raw}, and the figures in this report are regenerated from
+the committed analysis by a script in \code{report/figures/}. The matrix is
+re-run with \code{uv run python -m tests.experiments.run\_matrix} on the local
+stack.
+
+% ---------------------------------------------------------------------------
+\section{Results}
+\label{sec:results}
+
+Table~\ref{tab:results} gives the means over three trials for every cell.
+Figs.~\ref{fig:baseline}--\ref{fig:costs} plot the same data with
+minimum--maximum whiskers.
+
+\begin{table*}[t]
+\caption{Results per configuration and mode (means of 3 valid trials). A dash
+means not applicable or not observed, not zero.}
+\label{tab:results}
+\centering
+\footnotesize
+\setlength{\tabcolsep}{4pt}
+\begin{tabular}{@{}llcccccccccc@{}}
+\toprule
+Configuration & Mode & Correct & Offered & Accept. & Bus. succ. & Succ. & Latency & Settle & Outage & Blocking & Comp. \\
+ & & (trials) & (req/s) & rate & rate & (/s) & (s) & (s) & (s) & (s) & (/trial) \\
+\midrule
+\multirow{2}{*}{baseline}        & \twopc{} & 3/3 & 3.10 & 1.000 & 1.000 & 3.05 & 0.10 & 0.51 & -- & 0.027 & -- \\
+                                 & Saga     & 3/3 & 3.25 & 1.000 & 1.000 & 3.14 & 0.76 & 1.11 & -- & -- & 0 \\
+\multirow{2}{*}{coordinator-kill}& \twopc{} & 3/3 & 3.02 & 0.712 & 1.000 & 2.11 & 0.33 & 0.39 & 8.52 & 0.037 & -- \\
+                                 & Saga     & 3/3 & 3.19 & 0.725 & 1.000 & 2.24 & 1.06 & 0.95 & 9.00 & -- & 0 \\
+\multirow{2}{*}{wallet-pause}    & \twopc{} & 3/3 & 2.74 & 1.000 & 0.940 & 2.54 & 0.37 & 0.44 & 5.54 & 0.028 & -- \\
+                                 & Saga     & 3/3 & 3.41 & 0.994 & 0.974 & 3.20 & 0.83 & 0.92 & 5.59 & -- & 0 \\
+\multirow{2}{*}{catalog-stop}    & \twopc{} & 3/3 & 3.12 & 1.000 & 0.732 & 2.25 & 2.04 & 0.49 & 8.35 & 0.034 & -- \\
+                                 & Saga     & 3/3 & 3.29 & 0.997 & 0.997 & 3.17 & 2.16 & 0.90 & 8.14 & -- & 0 \\
+\multirow{2}{*}{kafka-kill}      & \twopc{} & 3/3 & 3.06 & 1.000 & 1.000 & 3.01 & 0.12 & 0.47 & 19.81 & 0.036 & -- \\
+                                 & Saga     & 3/3 & 3.23 & 0.997 & 0.997 & 2.97 & 7.92 & 2.44 & 20.60 & -- & 0 \\
+\multirow{2}{*}{balance-race}    & \twopc{} & 3/3 & 21.40 & 0.998 & 0.002 & 0.03 & 0.89 & 5.34 & -- & 0.044 & -- \\
+                                 & Saga     & 3/3 & 84.97 & 0.999 & 0.000 & 0.01 & 33.76 & 62.39 & -- & -- & 0 \\
+\multirow{2}{*}{last-unit-race}  & \twopc{} & 3/3 & 19.41 & 0.999 & 0.002 & 0.03 & 2.81 & 4.93 & -- & 0.050 & -- \\
+                                 & Saga     & 3/3 & 64.34 & 0.998 & 0.001 & 0.01 & 37.88 & 68.46 & -- & -- & 73.3 \\
+duplicate-results                & Saga     & 3/3 & 3.35 & 1.000 & 0.984 & 3.22 & 0.82 & 0.70 & -- & -- & 0 \\
+reorder-commands                 & Saga     & 3/3 & 3.38 & 1.000 & 0.977 & 3.23 & 0.85 & 0.68 & -- & -- & 0 \\
+\bottomrule
+\end{tabular}
+\end{table*}
+
+\subsection{Correctness}
+All 48 trials were checked, none was unverified, the checker reported zero
+violations of INV-01 to INV-06 and \code{prepared\_leak}, and no transaction was
+left non-terminal (Table~\ref{tab:results}, column ``Correct''). This includes
+the Coordinator crashes, the Kafka outage, 10\,s of duplicated Saga results and
+of reordered Saga commands, and both races. The duplicate and reorder trials
+show only that outcomes were unchanged; the harness does not count how many
+messages were dropped as duplicates.
+
+\begin{figure}[t]
+\centering
+\includegraphics[width=\columnwidth]{figures/baseline.pdf}
+\caption{Baseline, 5 users, no faults: (a) mean latency from request to
+terminal state, in seconds; (b) successful redemptions per second. Bars are
+means of 3 trials; whiskers show minimum and maximum.}
+\label{fig:baseline}
+\end{figure}
+
+\subsection{Baseline latency and throughput}
+At five users without faults, both modes delivered the same successful
+throughput, 3.05 versus 3.14 redemptions per second (Fig.~\ref{fig:baseline}b),
+because the closed-loop users, not the protocol, set the rate. \twopc{} reached
+an outcome in 0.10\,s on average and Saga in 0.76\,s (Fig.~\ref{fig:baseline}a):
+a Saga redemption passes through four Kafka hops and the polling interval of
+the Saga starter, while \twopc{} makes five HTTP calls (a quote, two prepares and two commits). Mean lock holding by a
+prepared \twopc{} transaction was 0.027\,s.
+
+\begin{figure*}[t]
+\centering
+\includegraphics[width=\textwidth]{figures/faults.pdf}
+\caption{Restart-type faults, each injected at 10\,s for 5\,s: (a) acceptance
+rate, accepted divided by attempted requests (values in Table~\ref{tab:results}); (b) outage, from injection until
+the service is healthy, in seconds; (c) time to healthy after the cleanup
+command, in seconds. Means of 3 trials with min/max whiskers. Only
+\code{kafka-kill} faults the same component in both modes; the other three
+remove a \twopc{} participant but only the Saga HTTP API.}
+\label{fig:faults}
+\end{figure*}
+
+\begin{figure}[t]
+\centering
+\includegraphics[width=\columnwidth]{figures/fault-latency.pdf}
+\caption{Mean latency from request to terminal state, in seconds, at baseline
+and under each restart-type fault. Means of 3 trials with min/max whiskers.}
+\label{fig:faultlatency}
+\end{figure}
+
+\subsection{Availability and recovery under faults}
+Fig.~\ref{fig:faults} and Fig.~\ref{fig:faultlatency} show the restart-type
+faults. The Kafka outage is the only like-for-like comparison. Neither mode
+lost accepted requests (acceptance 1.000 and 0.997), and the Kafka outage,
+from injection until healthy, lasted about 20\,s in both (Fig.~\ref{fig:faults}b), but the latency of
+the two modes diverged: \twopc{} does not use Kafka on its critical path, so its
+latency stayed at 0.12\,s, while Saga redemptions waited for the broker and
+averaged 7.92\,s (Fig.~\ref{fig:faultlatency}). Every Saga redemption still
+completed once Kafka returned.
+
+Killing the Coordinator API for 5\,s reduced acceptance to 0.71 in \twopc{}
+and 0.73 in Saga, because requests failed to connect during the outage
+(Fig.~\ref{fig:faults}a); every accepted redemption still finished. Stopping the
+Catalog cost \twopc{} business success (0.73 of accepted requests succeeded),
+because prepares failed and were aborted, and raised latency to about 2\,s in
+both modes. For the reasons in Section~\ref{sec:method}, these three pairs do
+not show that Saga tolerates participant failure better: Saga participants
+were never faulted.
+
+\begin{figure}[t]
+\centering
+\includegraphics[width=\columnwidth]{figures/contention.pdf}
+\caption{Contention presets, 20 users: (a) offered load in requests per second;
+(b) time from the end of load until every accepted redemption is terminal, in
+seconds. Means of 3 trials with min/max whiskers. The modes received different
+offered load, so latencies are not compared.}
+\label{fig:contention}
+\end{figure}
+
+\subsection{Contention}
+In both races almost every request must lose: one balance pays for a single
+coffee and one unit remains. With the same 20 users, Saga received 85 versus 21
+requests per second in the balance race and 64 versus 19 in the last-unit race
+(Fig.~\ref{fig:contention}a), because it answers each request immediately.
+After the load stopped, Saga needed 62\,s (balance) and 68\,s (last unit) on
+average to settle every redemption, against 5\,s for \twopc{}
+(Fig.~\ref{fig:contention}b). Part of that difference is the larger offered
+load; the rest is that each Saga loser travels the full command and result
+path.
+
+\begin{figure}[t]
+\centering
+\includegraphics[width=\columnwidth]{figures/protocol-costs.pdf}
+\caption{Protocol-specific costs per configuration: (a) mean time a \twopc{}
+prepared transaction held its locks, in seconds; (b) Saga compensations
+started per trial. Means of 3 trials with min/max whiskers.}
+\label{fig:costs}
+\end{figure}
+
+\subsection{Blocking and compensation}
+Fig.~\ref{fig:costs}a shows that \twopc{} prepared transactions held their locks
+for 0.027\,s at baseline and at most 0.050\,s, in the last-unit race; at this
+scale, lock holding was never the bottleneck. Compensation behaved as the
+designs predict (Fig.~\ref{fig:costs}b). In the last-unit race, Saga deducted
+points first and refunded every loser, 73 compensations per trial on average
+(68 to 77), whereas \twopc{} rejected the same losers at prepare time with
+nothing to undo. In the balance race Saga needed no compensation, because the
+deduction is the first step: losing the balance leaves nothing to undo. No
+other configuration triggered compensation, and no Saga handler failed, so the
+retry counter stayed at zero in every cell.
+
+\subsection{Summary}
+\twopc{} returned outcomes sooner and avoided compensation when a scarce
+resource was contested; its blocking cost was small at this scale. Saga matched
+\twopc{}'s throughput, held no cross-service locks and kept accepting requests
+during a Kafka outage, but delayed outcomes by the outage length and spent many
+compensations when steps lost a race. Which to prefer depends on whether the
+caller needs the outcome quickly and on how expensive undoing a step is.
+
+% ---------------------------------------------------------------------------
+\section{Observability and Alerting}
+\label{sec:observability}
+
+Every service and Saga worker exposes Prometheus metrics declared in one module:
+redemptions by mode and outcome, a duration histogram from request to terminal
+state, transitions, compensations, prepared-transaction holding time, retries,
+dead letters, inbox duplicates and HTTP latency. An operational exporter adds
+the age of the oldest prepared transaction, the Saga compensation backlog,
+Kafka consumer lag and dependency health; the invariant checker exports
+violations per invariant. A provisioned Grafana dashboard places the two modes
+side by side.
+
+Tracing uses OpenTelemetry with Jaeger, and one redemption is one trace. The
+W3C \code{traceparent} header~\cite{w3ctracecontext} crosses HTTP calls; for
+Kafka it is stored with each outbox row and sent as a message header, and it
+is also stored with the redemption row so that the Saga worker and the
+\twopc{} recovery loop, which start the work later in another process, continue
+the client's trace.
+
+Thirteen Prometheus alert rules~\cite{prometheusdocs} cover service and
+dependency outages, server error rate, Kafka lag, Saga failure spikes, a
+prepared transaction older than 120\,s, a compensation backlog, dead-letter
+growth, invariant violations, a stalled invariant checker, failed alert
+delivery and a watchdog heartbeat. Each rule has an owner label and is unit
+tested in CI; Alertmanager sends email. A drill script that stops a Saga
+worker, leaves a prepared transaction and stops a database was run against the
+staging stack built locally without an email relay: the three alerts fired
+and resolved within about 45\,s of recovery. The drill has not yet been run on
+the hosted VM with email delivery.
+
+% ---------------------------------------------------------------------------
+\section{Security, Authentication and Deployment}
+\label{sec:deploy}
+
+\subsection{Security}
+A shared middleware hides every \code{/internal/} route and the API
+documentation outside local and test environments unless the request carries
+an operator token, and returns errors as RFC~9457 problem details with no input,
+stack trace or SQL. Services refuse to start in a deployed environment with an
+empty or development database password. CI runs gitleaks for secrets, pip-audit
+for dependency advisories and Trivy on every container image, and pins every
+third-party action to a commit hash. Participant and service-to-service routes
+rely on network placement, and Kafka uses plaintext; both are listed as
+limitations.
+
+\subsection{Authentication}
+An optional Identity service provides passwordless email sign-in. A login link
+carries a 256-bit random token that is stored only as a SHA-256 hash, expires
+after 15 minutes and can be used once; sessions are server-side, stored hashed,
+and carried in an \code{HttpOnly}, \code{SameSite=Lax}, \code{Secure} cookie
+with 30-minute idle and 12-hour absolute limits. Requests are rate-limited by
+IP address and email, and an operator role is derived from an allowlist on
+every request. The guest demo does not require sign-in: it issues a one-hour
+guest wallet with a cap of 20 redemptions per session.
+
+\subsection{Deployment}
+Locally, Docker Compose runs Kafka, a three-member etcd cluster, five
+PostgreSQL databases, the APIs, the web app, Prometheus, Grafana, Jaeger and
+Alertmanager. The hosted staging environment runs on one Google Compute Engine
+VM with a separate persistent data disk and daily snapshots. Caddy is the only
+public entry point; it terminates HTTPS and forwards an allowlist of routes.
+SSH is limited to Google IAP, secrets live in Secret Manager, and GitHub Actions
+deploys only immutable images of commits on \code{main} through a restricted
+deploy agent, then runs a hosted smoke suite; a failed deploy can be rolled
+back. Staging runs two Coordinators that share an etcd lease, so the failure
+lab can demonstrate failover with fencing. Kubernetes manifests were verified
+on a single-node kind cluster.
+
+% ---------------------------------------------------------------------------
+\section{Threats to Validity and Limitations}
+\label{sec:limits}
+
+\paragraph*{Internal validity}
+Three trials per cell are too few for significance tests; we report means with
+ranges and avoid claims that depend on small differences. For example,
+\twopc{} latency in the last-unit race varied between 0.98 and 6.38\,s across
+trials, and we cannot explain it from three samples. Faults were injected by
+Docker commands, so outage times include container restart.
+
+\paragraph*{Construct validity}
+Three of the five fault pairs do not hit the same component in both modes
+(Section~\ref{sec:method}); Saga participant failures were not tested. In the
+contention presets the modes received different offered load. Outside
+contention, some Saga trials reached the seed data's limit of 100 successful
+redemptions, after which further requests are rejected and throughput measures
+that limit.
+
+\paragraph*{External validity}
+All runs used one Docker host, 5 users (20 in contention) and 30\,s windows.
+The results compare behaviour; they are not capacity or production latency
+figures.
+
+\paragraph*{Design limitations}
+A prepared \twopc{} participant waits for the decision indefinitely. The Saga
+implementation has no timeout detector for a step that never returns a result,
+and a compensation rejected for any reason other than a stale fencing token
+stays in \code{COMPENSATING} for an operator. Dead-lettered messages are not
+replayed automatically. The staging environment uses a single etcd node and a
+single VM, so it shows Coordinator failover but not etcd fault tolerance.
+
+\paragraph*{Incomplete items}
+The optional IBM Instana integration was not completed because the trial
+account could not be provisioned; tracing uses OpenTelemetry and Jaeger
+instead. The staging email alert drill has not been run.
+
+% ---------------------------------------------------------------------------
+\section{Future Work}
+\label{sec:future}
+
+The most important next experiment is to fault the Saga workers themselves, so
+that participant failure can be compared like for like. Open-loop load at
+matched offered rates would make contention latencies comparable, and more
+users, longer windows and more trials would allow statistical tests. On the
+implementation side, a Saga step timeout with automatic compensation, an
+operator endpoint to re-drive parked compensations, dead-letter replay, mutual
+TLS between services, and a three-node etcd cluster on staging would close the
+main gaps listed above.
+
+% ---------------------------------------------------------------------------
+\section{Conclusion}
+\label{sec:conclusion}
+
+LedgerMesh implements one rewards-redemption workflow with both Two-Phase
+Commit and an orchestrated Saga, over the same services, data and safeguards.
+With idempotency keys, an inbox and transactional outbox, version checks,
+presumed-abort recovery and fencing tokens, neither mode violated an invariant
+in 48 trials that included crashes, a broker outage, duplicated and reordered
+messages, and races. The measured trade-off follows the theory: \twopc{} gives
+faster, final answers and avoids compensating for lost races, at the cost of
+brief cross-service lock holding, while Saga avoids those locks but delays
+outcomes when its messaging path is slow and pays in compensations under
+contention. At the scale we tested, \twopc{}'s blocking cost was small, which
+suggests that for a short, two-participant workflow such as a redemption,
+\twopc{} is a reasonable choice when the caller needs the outcome quickly; Saga
+is preferable when callers can accept an asynchronous result and services must
+stay independent of each other's availability.
+
+\section*{Acknowledgment}
+The authors thank the CMPE 273 instructor and teaching staff at San Jos\'e
+State University for their guidance. Source code, documentation and
+experiment data are available at \repourl{}; the hosted demo is at
+\stagingurl{}.
+
+\bibliographystyle{IEEEtran}
+\bibliography{references}
+
+\end{document}
