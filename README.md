@@ -36,9 +36,10 @@ Start with the [documentation index](docs/README.md). The most-used pages:
 ## Quickstart
 
 On a fresh clone, this takes about ten minutes. The first image build is the
-slowest part. You need Git, Python 3.12, [uv](https://docs.astral.sh/uv/)
-and Docker Desktop (or Docker Engine with Compose v2), with about 10 GB free
-for images.
+slowest part. You need the tools in [Prerequisites](#prerequisites): Git,
+GNU Make, curl, Python 3.12, [uv](https://docs.astral.sh/uv/) and Docker
+Desktop (or Docker Engine with Compose v2), running, with about 10 GB free for
+images. On Windows, run every command from a WSL 2 shell.
 
 ```bash
 git clone https://github.com/sonalilonkar1/LedgerMesh.git
@@ -63,8 +64,14 @@ curl -s localhost:8000/v1/redemptions/<transaction_id>   # within ~5 s: "status"
 curl -s localhost:8001/v1/wallets/user-alice             # "available_points":9900
 ```
 
+Replace `<transaction_id>` with the `transaction_id` from the 202 response.
+Each request needs its own `Idempotency-Key`: sending `try-2pc-1` again
+returns the first redemption instead of creating a new one.
+
 To redeem with a Saga, first start the three Saga workers and the audit
-consumer, each in its own terminal:
+consumer, each in its own terminal from the repository root. They keep running
+until you press Ctrl+C. A `GroupCoordinatorNotAvailableError` line in the
+first seconds is normal while Kafka assigns the consumer group.
 
 ```bash
 make run-coordinator-saga
@@ -73,9 +80,20 @@ make run-catalog-saga
 make run-audit-consumer
 ```
 
-Then send the same request with `"coordination_mode":"saga"` and a new
-`Idempotency-Key`. Within a few seconds it reaches `COMPLETED`, through
-`DEDUCTING_POINTS → POINTS_DEDUCTED → RESERVING_INVENTORY`.
+Then, in another terminal, send the same request with
+`"coordination_mode":"saga"` and a new `Idempotency-Key`:
+
+```bash
+curl -s -X POST localhost:8000/v1/redemptions \
+  -H 'Idempotency-Key: try-saga-1' -H 'Content-Type: application/json' \
+  -d '{"user_id":"user-alice","reward_id":"reward-coffee","quantity":1,"coordination_mode":"saga"}'
+curl -s localhost:8000/v1/redemptions/<transaction_id>   # within a few seconds: "status":"COMPLETED"
+```
+
+On the way it passes through
+`DEDUCTING_POINTS → POINTS_DEDUCTED → RESERVING_INVENTORY`. If it stays at
+`REQUESTED`, check that the topics exist and the workers are running
+([runbook](docs/runbooks/README.md#redemptions-do-not-finish)).
 
 Open the web demo at http://localhost:8080 and click **Try Demo**.
 
@@ -172,11 +190,21 @@ The root Python environment owns the core service scaffold and its unit tests. T
 Install the following tools before starting:
 
 - Git
-- Python 3.12
+- GNU Make (macOS: `xcode-select --install`; Debian/Ubuntu: `sudo apt install make`)
+- curl
+- Python 3.12 (`uv sync --python 3.12` downloads it if it is missing)
 - [uv](https://docs.astral.sh/uv/)
-- Docker Desktop with Docker Compose
+- Docker Desktop with Docker Compose v2 (or Docker Engine with the Compose plugin), started before `make infra-up`, with about 10 GB free for images
+
+On Windows, use WSL 2 with Docker Desktop's WSL integration turned on, and run
+every command from the WSL shell: the Make targets and helper scripts use bash.
 
 `uv` creates and manages the repository's `.venv` automatically. Manual virtual-environment creation or activation is not required.
+
+No `.env` file or other configuration is needed for local development. The
+Compose stack and the Make targets default to `LEDGERMESH_ENV=local` and the
+local development database password. The ports and their override variables
+are listed in [the API and event reference](docs/api-and-events.md#ports).
 
 ## Initial Setup
 
@@ -194,9 +222,27 @@ Run all core formatting, linting, and unit-test checks:
 make check
 ```
 
-Expected result: Ruff reports no formatting or lint problems, and pytest ends with `N passed, M skipped`. Without the local stack, the database, Kafka and integration tests are skipped. With `make infra-up` running, most of them run too. On 2026-12-06, with the local stack running, it ended `1784 passed, 82 skipped` in about 4 minutes. The skipped tests include the hosted smoke suite, which runs only when `LEDGERMESH_HOSTED_BASE_URL` is set.
+Expected result: Ruff reports no formatting or lint problems, and pytest ends with `N passed, M skipped`. Without the local stack, the database, Kafka and integration tests are skipped. With `make infra-up` running, most of them run too. On 2026-12-06, with the local stack running, it ended `1784 passed, 82 skipped` in about 4 minutes. The skipped tests include the hosted smoke suite, which runs only when `LEDGERMESH_HOSTED_BASE_URL` is set. Run the tests as a normal user: as root (for example inside a dev container), `tests/infra/test_staging_deploy_agent.py` fails, because the deploy agent deliberately refuses the `file://` test fixtures when it runs as root.
 
 ## Running the Core Services
+
+`make infra-up` already runs every service in a container on the ports below,
+so you do not need these commands to use LedgerMesh. Use them to run one
+service from source with auto-reload while you change its code. Stop its
+container first, or the port is already taken, then start it in its own
+terminal:
+
+```bash
+docker compose -f infra/compose.yaml stop coordinator   # or wallet, catalog, audit-ledger, identity
+make run-coordinator
+```
+
+These targets connect to the Compose databases (host ports 54321 to 54325)
+and to the other APIs on `localhost`, so the rest of `make infra-up` must be
+running. Set `COORDINATOR_DATABASE_URL`, `WALLET_DATABASE_URL`,
+`CATALOG_DATABASE_URL`, `AUDIT_LEDGER_DATABASE_URL` or `IDENTITY_DATABASE_URL`
+to use another database. `docker compose -f infra/compose.yaml start coordinator`
+brings the container back.
 
 | Service | Command | Port | Health endpoint |
 |---|---|---:|---|
@@ -206,13 +252,7 @@ Expected result: Ruff reports no formatting or lint problems, and pytest ends wi
 | Audit Ledger | `make run-ledger` | 8003 | `http://localhost:8003/health` |
 | Identity (sign-in) | `make run-identity` | 8005 | `http://localhost:8005/health` |
 
-For example:
-
-```bash
-make run-coordinator
-```
-
-In another terminal:
+Check a running service from another terminal:
 
 ```bash
 curl http://localhost:8000/health

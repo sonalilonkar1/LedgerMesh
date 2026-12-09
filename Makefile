@@ -43,13 +43,18 @@ security-secrets:
 
 # Local development only (LM-042): --reload and the Compose database password
 # are refused anywhere but LEDGERMESH_ENV=local or test, which these default to.
+# By default they reach the Compose databases and APIs on their host ports
+# (make infra-up); set any *_DATABASE_URL or *_URL to point elsewhere.
 LOCAL_ENV = LEDGERMESH_ENV=$${LEDGERMESH_ENV:-local}
 REQUIRE_LOCAL = @case "$${LEDGERMESH_ENV:-local}" in local|test) ;; \
 	*) echo "run-* targets are for local development; LEDGERMESH_ENV=$$LEDGERMESH_ENV" >&2; exit 1;; esac
 
 run-coordinator:
 	$(REQUIRE_LOCAL)
-	$(LOCAL_ENV) uv run uvicorn services.coordinator.app.main:app --reload --port 8000
+	$(LOCAL_ENV) COORDINATOR_DATABASE_URL=$${COORDINATOR_DATABASE_URL:-postgresql+psycopg://coordinator:ledgermesh_dev@localhost:54321/coordinator} \
+	  WALLET_URL=$${WALLET_URL:-http://localhost:8001} CATALOG_URL=$${CATALOG_URL:-http://localhost:8002} \
+	  COORDINATOR_RECOVERY_ENABLED=$${COORDINATOR_RECOVERY_ENABLED:-true} \
+	  uv run uvicorn services.coordinator.app.main:app --reload --port 8000
 
 # LM-058: the failure scenario lab against the local stack. Both Coordinators
 # need `--profile leadership-demo`; the Saga workers and `make
@@ -71,7 +76,8 @@ run-coordinator-saga:
 
 run-wallet:
 	$(REQUIRE_LOCAL)
-	$(LOCAL_ENV) uv run uvicorn services.wallet.app.main:app --reload --port 8001
+	$(LOCAL_ENV) WALLET_DATABASE_URL=$${WALLET_DATABASE_URL:-postgresql+psycopg://wallet:ledgermesh_dev@localhost:54322/wallet} \
+	  uv run uvicorn services.wallet.app.main:app --reload --port 8001
 
 run-wallet-saga:
 	$(REQUIRE_LOCAL)
@@ -80,7 +86,8 @@ run-wallet-saga:
 
 run-catalog:
 	$(REQUIRE_LOCAL)
-	$(LOCAL_ENV) uv run uvicorn services.catalog.app.main:app --reload --port 8002
+	$(LOCAL_ENV) CATALOG_DATABASE_URL=$${CATALOG_DATABASE_URL:-postgresql+psycopg://catalog:ledgermesh_dev@localhost:54323/catalog} \
+	  uv run uvicorn services.catalog.app.main:app --reload --port 8002
 
 run-catalog-saga:
 	$(REQUIRE_LOCAL)
@@ -89,7 +96,8 @@ run-catalog-saga:
 
 run-ledger:
 	$(REQUIRE_LOCAL)
-	$(LOCAL_ENV) uv run uvicorn services.audit_ledger.app.main:app --reload --port 8003
+	$(LOCAL_ENV) AUDIT_LEDGER_DATABASE_URL=$${AUDIT_LEDGER_DATABASE_URL:-postgresql+psycopg://audit_ledger:ledgermesh_dev@localhost:54324/audit_ledger} \
+	  uv run uvicorn services.audit_ledger.app.main:app --reload --port 8003
 
 run-audit-consumer:
 	$(REQUIRE_LOCAL)

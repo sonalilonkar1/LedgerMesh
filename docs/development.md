@@ -91,6 +91,12 @@ whole flow against the running stack.
 | Audit Ledger | `make run-ledger` | 8003 |
 | Identity | `make run-identity` | 8005 |
 
+`make infra-up` already runs these services in containers on the same ports, so
+stop the one you want to run from source first, for example
+`docker compose -f infra/compose.yaml stop coordinator`. The targets connect to
+the Compose databases on their host ports (54321 to 54325) and to the other APIs
+on `localhost`; set the service's `*_DATABASE_URL` to use another database.
+
 These targets use `--reload`, so they are for local development only: they default to
 `LEDGERMESH_ENV=local` and refuse any other value. With `local` (or `test`), internal
 routes and the API docs at `/docs` are available; anywhere else they answer `404`. See
