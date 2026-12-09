@@ -295,6 +295,23 @@ async def test_sql_statements_are_child_spans_without_their_values():
     assert "s3cret" not in str(span.attributes)
 
 
+def test_sql_outside_any_span_is_not_traced():
+    # Idle polling (a recovery loop finding no work) would otherwise make one
+    # single-span trace per statement and crowd real traces out of Jaeger.
+    from sqlalchemy import create_engine
+
+    engine = trace_engine(create_engine("sqlite://"))
+    with engine.connect() as connection:
+        connection.execute(text("SELECT 1"))
+        with tracer().start_as_current_span("recover one transaction") as parent:
+            connection.execute(text("SELECT 2"))
+    engine.dispose()
+
+    [span] = [s for s in EXPORTER.get_finished_spans() if s.kind == SpanKind.CLIENT]
+    assert span.attributes["db.query.text"] == "SELECT 2"
+    assert span.parent.span_id == parent.get_span_context().span_id
+
+
 def test_tracing_is_a_no_op_when_disabled(monkeypatch):
     monkeypatch.setenv("OTEL_SDK_DISABLED", "true")
     engine = SimpleNamespace(url=None)
