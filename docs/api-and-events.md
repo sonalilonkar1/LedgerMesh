@@ -175,8 +175,9 @@ Write routes need `Content-Type: application/json` (otherwise `415`). Every
 `/v1/*` response is `Cache-Control: no-store`.
 
 Identity does not use the shared safeguards: its `/docs` stays open and it
-has no `/metrics`. It runs in local Compose only; staging and Kubernetes do
-not deploy it ([limitations](limitations.md)).
+has no `/metrics`. It runs in local Compose and staging (behind the web app,
+with the Mailpit demo inbox); Kubernetes does not deploy it
+([limitations](limitations.md)).
 
 ## Web app
 
