@@ -239,6 +239,12 @@ def test_lab_runs_from_the_coordinator_image_with_no_database_or_public_route():
         "coordinator=http://coordinator:8000,coordinator-b=http://coordinator-b:8000"
     )
     assert env["LAB_INVARIANTS_URL"] == "http://invariant-exporter:9105/metrics"
+    # Trace links open Jaeger through the gateway, behind the viewer login.
+    assert env["LAB_TRACE_URL"] == (
+        "https://${LEDGERMESH_SITE_ADDRESS:?LEDGERMESH_SITE_ADDRESS is required}"
+        "/jaeger/trace/{trace_id}"
+    )
+    assert "--query.base-path=/jaeger" in SERVICES["jaeger"]["command"]
     assert "DATABASE_URL" not in env
     assert set(lab["networks"]) == {"backend", "proxy"}
     assert "ports" not in lab

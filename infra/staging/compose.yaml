@@ -687,6 +687,10 @@ services:
       WALLET_URL: http://wallet:8001
       CATALOG_URL: http://catalog:8002
       LAB_INVARIANTS_URL: http://invariant-exporter:9105/metrics
+      # Each transaction links to its trace in Jaeger (LM-033), which Caddy
+      # serves at /jaeger/ behind the viewer login. The lab starts every trace
+      # itself, so it knows the id; {trace_id} is filled in by the lab.
+      LAB_TRACE_URL: https://${LEDGERMESH_SITE_ADDRESS:?LEDGERMESH_SITE_ADDRESS is required}/jaeger/trace/{trace_id}
       LEDGERMESH_OPERATOR_TOKEN: ${LEDGERMESH_OPERATOR_TOKEN:?LEDGERMESH_OPERATOR_TOKEN is required}
     depends_on:
       coordinator:

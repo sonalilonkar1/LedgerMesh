@@ -416,6 +416,9 @@ OBSERVABILITY = [
     ("GET", "/jaeger/search", "jaeger:16686"),
     ("GET", "/jaeger/api/traces", "jaeger:16686"),
     ("GET", "/jaeger/static/index.js", "jaeger:16686"),
+    # The failure lab's trace links (LM-058, LAB_TRACE_URL).
+    ("GET", "/jaeger/trace/4bf92f3577b34da6a3ce929d0e0e4736", "jaeger:16686"),
+    ("GET", "/jaeger/api/traces/4bf92f3577b34da6a3ce929d0e0e4736", "jaeger:16686"),
     # The sign-in demo inbox (LM-052): Mailpit UI and API under /inbox/.
     ("GET", "/inbox/", "mailpit:8025"),
     ("GET", "/inbox/api/v1/messages", "mailpit:8025"),
