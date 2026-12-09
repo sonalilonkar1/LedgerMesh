@@ -161,32 +161,56 @@ def test_in_flight_redemptions_are_not_reported_as_live_violations():
 # --- LM-058: the exporter says when its last check succeeded ------------------------
 
 
-def test_a_successful_check_records_when_it_finished():
+STARTED = "ledgermesh_invariant_check_last_success_started_timestamp_seconds"
+FINISHED = "ledgermesh_invariant_check_last_success_timestamp_seconds"
+
+
+def ticking(*times):
+    """A clock that returns ``times`` in order: the check's start, then its finish."""
+    values = iter(times)
+    return lambda: next(values)
+
+
+def test_a_successful_check_records_when_it_started_and_finished():
     from prometheus_client import REGISTRY
 
     from infra.scripts import invariant_exporter
 
-    assert invariant_exporter.run_check({}, check=lambda _engines: {}, clock=lambda: 1234.5)
-    assert REGISTRY.get_sample_value("ledgermesh_invariant_check_up") == 1
-    assert (
-        REGISTRY.get_sample_value("ledgermesh_invariant_check_last_success_timestamp_seconds")
-        == 1234.5
+    assert invariant_exporter.run_check(
+        {}, check=lambda _engines: {}, clock=ticking(1234.5, 1240.0)
     )
+    assert REGISTRY.get_sample_value("ledgermesh_invariant_check_up") == 1
+    assert REGISTRY.get_sample_value(STARTED) == 1234.5
+    assert REGISTRY.get_sample_value(FINISHED) == 1240.0
 
 
-def test_a_failed_check_keeps_the_old_success_time_and_reports_down():
+def test_the_start_time_is_taken_before_the_databases_are_read():
     from prometheus_client import REGISTRY
 
     from infra.scripts import invariant_exporter
 
-    invariant_exporter.run_check({}, check=lambda _engines: {}, clock=lambda: 1000.0)
+    now = [3000.0]
+
+    def slow_check(_engines):
+        now[0] += 7.0  # the check takes 7 s
+        return {}
+
+    invariant_exporter.run_check({}, check=slow_check, clock=lambda: now[0])
+    assert REGISTRY.get_sample_value(STARTED) == 3000.0
+    assert REGISTRY.get_sample_value(FINISHED) == 3007.0
+
+
+def test_a_failed_check_keeps_the_old_success_times_and_reports_down():
+    from prometheus_client import REGISTRY
+
+    from infra.scripts import invariant_exporter
+
+    invariant_exporter.run_check({}, check=lambda _engines: {}, clock=ticking(1000.0, 1001.0))
 
     def broken(_engines):
         raise RuntimeError("database unreachable")
 
     assert not invariant_exporter.run_check({}, check=broken, clock=lambda: 2000.0)
     assert REGISTRY.get_sample_value("ledgermesh_invariant_check_up") == 0
-    assert (
-        REGISTRY.get_sample_value("ledgermesh_invariant_check_last_success_timestamp_seconds")
-        == 1000.0
-    )
+    assert REGISTRY.get_sample_value(STARTED) == 1000.0
+    assert REGISTRY.get_sample_value(FINISHED) == 1001.0

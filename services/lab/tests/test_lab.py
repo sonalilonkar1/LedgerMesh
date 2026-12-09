@@ -151,7 +151,8 @@ class FakeInvariants:
         return {
             "state": self.state,
             "up": 1,
-            "checked_at": "2026-12-08T00:00:00Z",
+            "check_started_at": "2026-12-08T00:00:00Z",
+            "checked_at": "2026-12-08T00:00:05Z",
             "violations": {"INV-01": self.total},
             "total": self.total,
         }
@@ -281,6 +282,8 @@ def test_duplicate_replays_one_copy_and_passes_when_deducted_once() -> None:
     assert replay.closed == 1
     assert view["fault"]["kind"] == "duplicate"
     assert view["fault"]["copies"][0]["copy_of_offset"] == 100
+    # The result shows when the run ended, so the check's start can be compared.
+    assert view["invariants"]["run_ended_at"] == "2023-11-14T22:13:20Z"
     (transaction,) = view["transactions"]
     assert transaction["status"] == "COMPLETED"
     assert transaction["trace_id"] and len(transaction["trace_id"]) == 32
@@ -427,16 +430,18 @@ EXPORTER_TEXT = """\
 ledgermesh_invariant_violations{invariant="INV-01"} 0.0
 ledgermesh_invariant_violations{invariant="INV-02"} 1.0
 ledgermesh_invariant_check_up 1.0
+ledgermesh_invariant_check_last_success_started_timestamp_seconds 1.69999999e+09
 ledgermesh_invariant_check_last_success_timestamp_seconds 1.7e+09
 """
 
 
-def test_parse_metrics_reads_violations_up_and_last_success() -> None:
+def test_parse_metrics_reads_violations_up_and_both_check_times() -> None:
     parsed = parse_metrics(EXPORTER_TEXT)
     assert parsed == {
         "violations": {"INV-01": 0, "INV-02": 1},
         "up": 1,
         "last_success": 1.7e9,
+        "last_success_started": 1.69999999e9,
     }
 
 
@@ -449,15 +454,22 @@ class StubProbe(InvariantProbe):
         return self.samples.pop(0) if len(self.samples) > 1 else self.samples[0]
 
 
-def sample(last_success, up=1, violations=None):
-    return {"violations": violations or {"INV-01": 0}, "up": up, "last_success": last_success}
+def sample(started, finished=None, up=1, violations=None):
+    """One exporter reading: the last successful check's start and finish times."""
+    return {
+        "violations": violations or {"INV-01": 0},
+        "up": up,
+        "last_success_started": started,
+        "last_success": finished if finished is not None else started,
+    }
 
 
 def test_probe_waits_for_a_check_after_the_run() -> None:
     clock = Clock()
-    probe = StubProbe([sample(90.0), sample(90.0), sample(120.0)])
+    probe = StubProbe([sample(90.0), sample(90.0), sample(120.0, 125.0)])
     result = probe.result_after(100.0, 30, sleep=clock.sleep)
     assert result["state"] == "fresh" and result["total"] == 0
+    assert result["check_started_at"] == "1970-01-01T00:02:00Z"
 
 
 def test_probe_never_calls_an_old_check_fresh() -> None:
@@ -466,8 +478,29 @@ def test_probe_never_calls_an_old_check_fresh() -> None:
     assert result["state"] == "stale"
 
 
+def test_a_check_overlapping_the_run_end_is_not_fresh() -> None:
+    # Started at 95, before the run ended at 100, and finished at 105: it may
+    # have read the databases before the run's last writes.
+    probe = StubProbe([sample(95.0, 105.0)])
+    assert probe.result_after(100.0, 0, sleep=lambda _: None)["state"] == "stale"
+
+
+def test_probe_waits_past_an_overlapping_check_for_the_next_one() -> None:
+    clock = Clock()
+    probe = StubProbe([sample(95.0, 105.0), sample(95.0, 105.0), sample(110.0, 118.0)])
+    result = probe.result_after(100.0, 30, sleep=clock.sleep)
+    assert result["state"] == "fresh"
+    assert result["check_started_at"] == "1970-01-01T00:01:50Z"
+
+
+def test_an_exporter_without_the_start_time_is_never_fresh() -> None:
+    old_exporter = {"violations": {"INV-01": 0}, "up": 1, "last_success": 500.0}
+    probe = StubProbe([old_exporter])
+    assert probe.result_after(100.0, 0, sleep=lambda _: None)["state"] == "stale"
+
+
 def test_probe_treats_a_failed_check_as_stale() -> None:
-    probe = StubProbe([sample(120.0, up=0)])
+    probe = StubProbe([sample(120.0, 125.0, up=0)])
     assert probe.result_after(100.0, 0, sleep=lambda _: None)["state"] == "stale"
 
 

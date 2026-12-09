@@ -224,8 +224,10 @@ function renderInvariants(invariants) {
       detail.append(el("span", `${name}: ${count}`, count ? "bad" : "muted"));
     }
   }
-  $("run-invariants-time").textContent = invariants?.checked_at
-    ? `Last successful check ${new Date(invariants.checked_at).toLocaleTimeString()}`
+  const started = invariants?.check_started_at;
+  $("run-invariants-time").textContent = started
+    ? `Check started ${new Date(started).toLocaleTimeString()}` +
+      (invariants.checked_at ? `, finished ${new Date(invariants.checked_at).toLocaleTimeString()}` : "")
     : "";
 }
 

@@ -433,12 +433,14 @@ def execute(run: Run, lab: Lab, scenario: Scenario | None = None) -> None:
     ended = lab.wall_clock()
     run.step("Waiting for an invariant check that starts after the run", phase="checking")
     invariants = lab.invariants.result_after(ended, lab.invariant_wait_seconds, sleep=lab.sleep)
+    # Shown with the result, so anyone can see the check started after this.
+    invariants["run_ended_at"] = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(ended))
     run.set_invariants(invariants)
     if invariants["state"] == "fresh":
         run.check(
             "Invariants hold (fresh check)",
             invariants["total"] == 0,
-            f"{invariants['total']} violations, checked {invariants['checked_at']}",
+            f"{invariants['total']} violations, check started {invariants['check_started_at']}",
         )
     checks = run.view()["checks"]
     failed = [check["name"] for check in checks if not check["passed"]]

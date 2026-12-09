@@ -252,6 +252,7 @@ def parse_metrics(text: str) -> dict[str, Any]:
     violations: dict[str, int] = {}
     up = None
     last_success = None
+    last_success_started = None
     for line in text.splitlines():
         match = _SAMPLE.match(line.strip())
         if not match:
@@ -265,7 +266,14 @@ def parse_metrics(text: str) -> dict[str, Any]:
             up = int(value)
         elif name == "ledgermesh_invariant_check_last_success_timestamp_seconds":
             last_success = value
-    return {"violations": violations, "up": up, "last_success": last_success}
+        elif name == "ledgermesh_invariant_check_last_success_started_timestamp_seconds":
+            last_success_started = value
+    return {
+        "violations": violations,
+        "up": up,
+        "last_success": last_success,
+        "last_success_started": last_success_started,
+    }
 
 
 class InvariantProbe:
@@ -291,11 +299,15 @@ class InvariantProbe:
     def result_after(
         self, since_epoch: float, timeout_seconds: float, sleep=time.sleep
     ) -> dict[str, Any]:
-        """Wait for a check that finished after ``since_epoch``.
+        """Wait for a successful check that *started* after ``since_epoch``.
 
-        ``fresh`` only when such a check ran and succeeded. Otherwise the last
-        values are still shown, labelled ``stale`` (or ``unavailable`` when the
-        exporter could not be read at all), never as a clean result.
+        A check that was already running when the run ended may have read the
+        databases before the run's last writes, so one that only finished
+        later does not count. ``fresh`` only for a check that started after
+        the run; an exporter without the start time never gives ``fresh``.
+        Otherwise the last values are still shown, labelled ``stale`` (or
+        ``unavailable`` when the exporter could not be read at all), never as
+        a clean result.
         """
         deadline = time.monotonic() + timeout_seconds
         last = None
@@ -303,11 +315,8 @@ class InvariantProbe:
             sample = self.read()
             if sample is not None:
                 last = sample
-                fresh = (
-                    sample["up"] == 1
-                    and sample["last_success"] is not None
-                    and sample["last_success"] >= since_epoch
-                )
+                started = sample.get("last_success_started")
+                fresh = sample["up"] == 1 and started is not None and started >= since_epoch
                 if fresh:
                     return _invariant_view("fresh", sample)
             if time.monotonic() >= deadline:
@@ -318,15 +327,19 @@ class InvariantProbe:
         return _invariant_view("stale", last)
 
 
+def _utc(epoch: float | None) -> str | None:
+    return time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(epoch)) if epoch else None
+
+
 def _invariant_view(state: str, sample: dict[str, Any]) -> dict[str, Any]:
     violations = sample["violations"]
     checked = sample["last_success"]
+    started = sample.get("last_success_started")
     return {
         "state": state,
         "up": sample["up"],
-        "checked_at": (
-            time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(checked)) if checked else None
-        ),
+        "check_started_at": _utc(started),
+        "checked_at": _utc(checked),
         "violations": violations,
         "total": sum(violations.values()),
     }

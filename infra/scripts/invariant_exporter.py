@@ -40,8 +40,15 @@ CHECK_UP = Gauge(
     "ledgermesh_invariant_check_up",
     "1 if the last invariant check ran, 0 if it failed (violations are then stale).",
 )
-# LM-058: when the last check succeeded, as a Unix time. The failure scenario
-# lab only calls a result fresh if a check succeeded after its run ended.
+# LM-058: when the last successful check started and finished, as Unix times.
+# The failure scenario lab calls a result fresh only if that check *started*
+# after its run ended: a check already running when the run ended may have read
+# the databases before the run's last writes, so finishing later is not enough.
+# Both are set together, from the same check, so they always describe one check.
+LAST_SUCCESS_STARTED = Gauge(
+    "ledgermesh_invariant_check_last_success_started_timestamp_seconds",
+    "Unix time when the last successful invariant check started (0 before the first).",
+)
 LAST_SUCCESS = Gauge(
     "ledgermesh_invariant_check_last_success_timestamp_seconds",
     "Unix time when the last successful invariant check finished (0 before the first).",
@@ -87,10 +94,11 @@ def check_once(engines: dict[str, Engine]) -> dict[str, int]:
 def run_check(engines: dict[str, Engine], check=None, clock=time.time) -> bool:
     """One check: publish the result, whether it ran, and when it last succeeded.
 
-    A failed check sets ``check_up`` to 0 and leaves the last-success time as
-    it was, so the old violation counts can never pass for a fresh result.
+    A failed check sets ``check_up`` to 0 and leaves the last-success times as
+    they were, so the old violation counts can never pass for a fresh result.
     """
     check = check or check_once
+    started = clock()
     try:
         counts = check(engines)
     except Exception:
@@ -98,6 +106,7 @@ def run_check(engines: dict[str, Engine], check=None, clock=time.time) -> bool:
         logger.exception("invariant check failed")
         return False
     CHECK_UP.set(1)
+    LAST_SUCCESS_STARTED.set(started)
     LAST_SUCCESS.set(clock())
     if total := sum(counts.values()):
         logger.warning("%d invariant violations: %s", total, counts)
