@@ -19,6 +19,8 @@ import logging
 import os
 from dataclasses import dataclass
 from functools import lru_cache
+from http.cookiejar import CookieJar, DefaultCookiePolicy
+from http.cookies import CookieError, SimpleCookie
 from pathlib import Path as FilePath
 from typing import Annotated, Any, Literal
 from uuid import UUID, uuid4
@@ -120,6 +122,10 @@ class Upstream:
         raise AssertionError("no upstream client")
 
     def call(self, method: str, path: str, **kwargs: Any) -> Any:
+        return self.send(method, path, **kwargs).json()
+
+    def send(self, method: str, path: str, **kwargs: Any) -> httpx.Response:
+        """The response of a successful call (below 400); errors as in ``call``."""
         response = self._send(method, path, **kwargs)
         if response.status_code >= 500:
             logger.warning(
@@ -130,7 +136,7 @@ class Upstream:
             )
         if response.status_code >= 400:
             raise self._problem(response)
-        return response.json()
+        return response
 
     def _problem(self, response: httpx.Response) -> UserFacingError:
         """Pass on a service's own 4xx problem title and detail, nothing else."""
@@ -142,7 +148,7 @@ class Upstream:
         detail = body.get("detail") if isinstance(body, dict) else None
         if not isinstance(title, str) or not isinstance(detail, str):
             title, detail = "Request was rejected", f"{self.name} could not complete the request."
-        retry_after = response.headers.get("Retry-After", "")
+        retry_after = response.headers.get("retry-after", "")
         headers = {"Retry-After": retry_after} if retry_after.isdigit() else None
         return UserFacingError(response.status_code, title, detail, headers)
 
@@ -193,6 +199,23 @@ def landing() -> FileResponse:
 def demo_page() -> FileResponse:
     """The guest demo (LM-051); the page starts its own guest session."""
     return FileResponse(STATIC / "demo.html")
+
+
+# The sign-in pages carry no secrets, but /auth/verify is opened with a one-time
+# token in its URL fragment: no referrer leaves the page and nothing is cached.
+SIGNIN_HEADERS = {"Referrer-Policy": "no-referrer", "Cache-Control": "no-store"}
+
+
+@app.get("/signin", include_in_schema=False)
+def signin_page() -> FileResponse:
+    """Passwordless sign-in (LM-052): request a link, or see who is signed in."""
+    return FileResponse(STATIC / "signin.html", headers=SIGNIN_HEADERS)
+
+
+@app.get("/auth/verify", include_in_schema=False)
+def verify_page() -> FileResponse:
+    """Where the emailed link lands. The page asks before it uses the token."""
+    return FileResponse(STATIC / "signin.html", headers=SIGNIN_HEADERS)
 
 
 @app.get("/lab", include_in_schema=False)
@@ -419,6 +442,155 @@ def demo_redemption(
             404, "Redemption not found", "This demo session has no such redemption."
         )
     return redemption(transaction_id, services)
+
+
+# --- Passwordless sign-in (LM-052) -----------------------------------------------------
+#
+# The Identity Service owns users, login links and sessions; this app only
+# forwards. The browser talks to this origin alone, so the session cookie is
+# first-party: Identity's ``lm_session`` value is copied into a cookie set
+# here (HttpOnly, SameSite=Lax, Secure when WEB_COOKIE_SECURE=true) and sent
+# back to Identity on each call. Tokens, cookies and addresses are never
+# logged. The guest demo does not depend on any of this.
+
+IDENTITY_COOKIE = "lm_session"
+
+
+@lru_cache
+def get_identity() -> Upstream:
+    # A jar that accepts no cookie: one shared client serves every visitor, so
+    # it must never keep one visitor's session and send it for another.
+    jar = CookieJar(policy=DefaultCookiePolicy(allowed_domains=[]))
+    base_url = os.environ.get("IDENTITY_URL", "http://localhost:8005")
+    client = httpx.Client(base_url=base_url, timeout=TIMEOUT_SECONDS, cookies=jar)
+    return Upstream("Sign-in", client)
+
+
+Identity = Annotated[Upstream, Depends(get_identity)]
+
+
+def require_json(request: Request) -> None:
+    """A cross-site HTML form cannot send JSON, so this blocks login CSRF."""
+    content_type = request.headers.get("content-type", "")
+    if content_type.split(";", 1)[0].strip().lower() != "application/json":
+        raise UserFacingError(415, "Unsupported request", "Send the request as JSON.")
+
+
+JsonOnly = Depends(require_json)
+
+
+def _identity_headers(request: Request) -> dict[str, str]:
+    """The browser's address (for Identity's per-IP limits) and its session, if any."""
+    headers = {"X-Forwarded-For": _client_ip(request)}
+    session = request.cookies.get(IDENTITY_COOKIE)
+    if session:
+        headers["Cookie"] = f"{IDENTITY_COOKIE}={session}"
+    return headers
+
+
+def _secure_cookie() -> bool:
+    return os.environ.get("WEB_COOKIE_SECURE", "false").lower() == "true"
+
+
+def _session_from(response: httpx.Response) -> tuple[str, int] | None:
+    """Identity's new session cookie value and Max-Age, from its Set-Cookie."""
+    for header in response.headers.get_list("set-cookie"):
+        cookie: SimpleCookie = SimpleCookie()
+        try:
+            cookie.load(header)
+        except CookieError:
+            continue
+        morsel = cookie.get(IDENTITY_COOKIE)
+        if morsel is not None and morsel.value and str(morsel["max-age"]).isdigit():
+            return morsel.value, int(morsel["max-age"])
+    return None
+
+
+def _clear_session(response: Response) -> None:
+    response.delete_cookie(
+        IDENTITY_COOKIE, path="/", httponly=True, samesite="lax", secure=_secure_cookie()
+    )
+
+
+class LoginLinkRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    email: str = Field(min_length=1, max_length=320)
+
+
+class VerifyLinkRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    token: str = Field(min_length=1, max_length=256)
+
+
+@app.post("/api/auth/login-requests", status_code=202, dependencies=[JsonOnly])
+def request_login_link(body: LoginLinkRequest, request: Request, identity: Identity) -> Any:
+    """Ask Identity to email a sign-in link. The answer is the same for every address."""
+    return identity.call(
+        "POST",
+        "/v1/auth/login-requests",
+        json=body.model_dump(),
+        headers={"X-Forwarded-For": _client_ip(request)},
+    )
+
+
+@app.post("/api/auth/verify", dependencies=[JsonOnly])
+def verify_login_link(
+    body: VerifyLinkRequest, request: Request, response: Response, identity: Identity
+) -> dict[str, Any]:
+    """Use the emailed token once and start a session for this browser."""
+    # Any current session goes along, so Identity revokes it (no session fixation).
+    answer = identity.send(
+        "POST", "/v1/auth/verify", json=body.model_dump(), headers=_identity_headers(request)
+    )
+    session = _session_from(answer)
+    if session is None:
+        logger.warning("identity verified a link but returned no session cookie")
+        raise UserFacingError(502, "Sign-in is unavailable", "Please try again in a moment.")
+    value, max_age = session
+    response.set_cookie(
+        IDENTITY_COOKIE,
+        value,
+        max_age=max_age,
+        httponly=True,
+        samesite="lax",
+        secure=_secure_cookie(),
+        path="/",
+    )
+    user = answer.json().get("user") or {}
+    return {"user": {"email": user.get("email"), "role": user.get("role")}}
+
+
+@app.get("/api/me")
+def me(request: Request, identity: Identity) -> Any:
+    """Who is signed in, or 401. A guest gets 401 without a call to Identity."""
+    if not request.cookies.get(IDENTITY_COOKIE):
+        return _error(401, "Not signed in", "Sign in to see your account.")
+    try:
+        current = identity.call("GET", "/v1/me", headers=_identity_headers(request))
+    except UserFacingError as error:
+        if error.status != 401:
+            raise
+        # Expired or revoked: drop the stale cookie so the page shows the form.
+        ended = _error(401, "Not signed in", "Your session has ended. Please sign in again.")
+        _clear_session(ended)
+        return ended
+    return {
+        "email": current.get("email"),
+        "role": current.get("role"),
+        "session": current.get("session"),
+    }
+
+
+@app.post("/api/auth/logout", status_code=204, dependencies=[JsonOnly])
+def logout(request: Request, identity: Identity) -> Response:
+    """Revoke the session at Identity, then clear the cookie here."""
+    if request.cookies.get(IDENTITY_COOKIE):
+        identity.send("POST", "/v1/auth/logout", json={}, headers=_identity_headers(request))
+    response = Response(status_code=204)
+    _clear_session(response)
+    return response
 
 
 # --- Failure scenario lab (LM-058) ---------------------------------------------------------

@@ -137,7 +137,7 @@ def test_up_dry_run_runs_nothing_and_prints_every_create(gcloud):
         ["billing", "budgets", "create"],
     ):
         assert find(cmds, *resource), resource
-    assert len(find(cmds, "secrets", "create")) == 4
+    assert len(find(cmds, "secrets", "create")) == 5
     assert "https://203-0-113-10.sslip.io" in result.stdout
 
 
@@ -201,7 +201,7 @@ def test_secrets_are_readable_only_by_the_vm_service_account_one_by_one(gcloud):
     result, _ = gcloud("provision.sh", "up", "--dry-run", *UP_ARGS)
     bindings = find(commands(result.stdout), "secrets", "add-iam-policy-binding")
 
-    assert len(bindings) == 4
+    assert len(bindings) == 5
     for binding in bindings:
         assert flag(binding, "--role") == ["roles/secretmanager.secretAccessor"]
         assert flag(binding, "--member") == [
@@ -209,7 +209,7 @@ def test_secrets_are_readable_only_by_the_vm_service_account_one_by_one(gcloud):
         ]
     # No project-wide Secret Manager role.
     assert not find(commands(result.stdout), "projects", "roles/secretmanager.secretAccessor")
-    assert result.stdout.count("openssl rand -hex 32 | tr -d") == 4
+    assert result.stdout.count("openssl rand -hex 32 | tr -d") == 5
 
 
 def test_budget_has_three_alert_thresholds_for_this_project(gcloud):
@@ -312,7 +312,7 @@ def test_teardown_dry_run_deletes_everything_up_created(gcloud):
     ):
         assert find(cmds, *resource), resource
     assert len(find(cmds, "firewall-rules", "delete")) == 2
-    assert len(find(cmds, "secrets", "delete")) == 4
+    assert len(find(cmds, "secrets", "delete")) == 5
     assert "bootstrap-wif.sh teardown" in result.stdout
 
 

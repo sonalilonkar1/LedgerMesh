@@ -136,9 +136,10 @@ Application logs follow [docs/logging.md](logging.md) and carry `user_id` and `s
 | `IDENTITY_SMTP_USERNAME` / `IDENTITY_SMTP_SECRET` | empty | provider SMTP login and API key, from the secret store only |
 | `IDENTITY_SMTP_TIMEOUT_SECONDS` | `10` | |
 | `IDENTITY_EMAIL_FROM` | `LedgerMesh <no-reply@example.com>` | must be a sender the provider allows |
+| `IDENTITY_SMTP_DEMO_INBOX` | `false` | `true` allows plain SMTP to a private demo inbox; accepted only with `LEDGERMESH_ENV=staging` (or local/test) |
 | `FORWARDED_ALLOW_IPS` | uvicorn default `127.0.0.1` | staging: the BFF/ingress address |
 
-Outside local/test the service refuses to start with an `http` link URL or SMTP without TLS.
+Outside local/test the service refuses to start with an `http` link URL or SMTP without TLS. The one exception is `IDENTITY_SMTP_DEMO_INBOX=true` on staging, where every email goes to the Mailpit demo inbox on the private Docker network ([runbooks/signin-demo.md](runbooks/signin-demo.md)).
 
 ## Email provider setup (staging)
 
@@ -177,10 +178,8 @@ make identity-e2e                                     # against the running stac
 
 ## What remains
 
-- **LM-011 (web UI, PR #97):** the BFF should proxy `/api/auth/*` to the Identity Service (same-site), forward the browser's `Cookie` header and client IP, call `GET /v1/sessions/introspect` for features that need a principal, and add a sign-in form that posts JSON to the login-request endpoint. Locally, cookies are not isolated by port, so a cookie set by `localhost:8005` is also sent to `localhost:8080`.
-- **LM-051 (#63, public/guest experience):** add a sign-in entry point to the landing page while keeping the guest demo exactly as it is.
-- **LM-048 (#56, hosted staging):** hosted cookies require HTTPS and a single same-site public entry point; `/v1/auth/*` should be reached through it, and `/v1/sessions/introspect` stays on the private network. Optionally add a shared-key header for introspection callers.
-- **LM-047 images:** add `identity:identity:8005` to `make images-build`/`images-check` and the image workflow when the service is deployed.
+- **Done on staging (web BFF, sign-in page, hosted service):** the web app proxies `POST /api/auth/{login-requests,verify,logout}` and `GET /api/me` to this service, forwards the client IP and the session cookie, and serves `/signin` and `/auth/verify`, linked from the landing page and the demo. Staging runs the service with a Mailpit demo inbox instead of a real email provider. See [runbooks/signin-demo.md](runbooks/signin-demo.md) and [security.md](security.md#passwordless-sign-in-on-staging-lm-052). Calling `GET /v1/sessions/introspect` for features that need a principal is still to do, as is an optional shared-key header for introspection callers.
+- **LM-047 images:** staging runs the service from the Coordinator image (every image holds every service), so no `identity` image is published. Add `identity:identity:8005` to `make images-build`/`images-check` and the image workflow if it ever needs its own image.
 - **Data retention (follow-up):** a `users` row is created at login request, before mailbox control is proven, so addresses that never sign in are kept. `login_tokens`, `sessions` and `auth_events` have no purge job yet. A follow-up should create users only on first successful verification (or delete unverified users after the token expires) and add a retention job.
 - **Local stack size:** `identity`, `identity-db` and `mailpit` are part of the default Compose stack and `make infra-smoke`. If the extra containers slow down the LM-036 experiments, move them behind a Compose profile.
 - **Other open PRs:** #96 (metrics) and #101 (tracing) enumerate four services, and #102 (Kubernetes) deploys four APIs; each needs Identity added after this merges. #101's instrumentation must keep redacting tokens and emails. #97 also edits `infra/compose.yaml` and `Makefile`, so expect a textual merge conflict.

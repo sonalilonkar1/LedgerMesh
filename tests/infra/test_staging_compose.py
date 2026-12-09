@@ -23,6 +23,7 @@ DATABASES = {
     "wallet-db": "WALLET_DB_PASSWORD",
     "catalog-db": "CATALOG_DB_PASSWORD",
     "audit-ledger-db": "AUDIT_LEDGER_DB_PASSWORD",
+    "identity-db": "IDENTITY_DB_PASSWORD",
 }
 # API -> (database service, password variable, image variable)
 APIS = {
@@ -48,6 +49,8 @@ WORKERS = {
 # Monitoring and alerting (LM-053).
 EXPORTERS = {"ops-exporter", "invariant-exporter"}
 MONITORING = {"prometheus", "alertmanager"}
+# Passwordless sign-in and its demo inbox (LM-052); identity-db is in DATABASES.
+SIGNIN = {"identity", "mailpit"}
 # Tracing and dashboards: the local stack's Jaeger and Grafana (LM-033/LM-034).
 OBSERVABILITY = {"jaeger", "grafana"}
 
@@ -67,6 +70,7 @@ def test_stack_has_exactly_the_expected_services():
         *WORKERS,
         *EXPORTERS,
         *MONITORING,
+        *SIGNIN,
         *OBSERVABILITY,
     }
 
@@ -400,6 +404,78 @@ def test_web_app_runs_from_a_published_image_in_staging_mode():
     assert "DATABASE_URL" not in env and "KAFKA_BOOTSTRAP_SERVERS" not in env
     assert set(web["depends_on"]) == {"coordinator", "wallet", "catalog"}
     assert "web" in SERVICES["caddy"]["depends_on"]
+
+
+# ---- passwordless sign-in and the demo inbox (LM-052) ----------------------------------
+
+
+def test_web_reaches_identity_without_waiting_for_it():
+    web = SERVICES["web"]
+    assert web["environment"]["IDENTITY_URL"] == "http://identity:8005"
+    # The guest demo starts even if sign-in is down.
+    assert "identity" not in web["depends_on"]
+
+
+def test_identity_runs_from_the_coordinator_image_with_its_own_database():
+    identity = SERVICES["identity"]
+    env = identity["environment"]
+    assert identity["image"] == SERVICES["coordinator"]["image"]
+    assert "build" not in identity and "ports" not in identity
+    assert "services.identity.app.main:app" in identity["command"]
+    assert importlib.util.find_spec("services.identity.app.main") is not None
+    assert env["LEDGERMESH_ENV"] == "staging"
+    assert env["RUN_MIGRATIONS"] == "false"  # stack.sh migrates it with the others
+    assert env["DATABASE_URL"] == (
+        "postgresql+psycopg://identity:${IDENTITY_DB_PASSWORD:?IDENTITY_DB_PASSWORD is required}"
+        "@identity-db:5432/identity"
+    )
+    assert set(identity["networks"]) == {"backend", "proxy"}
+    assert set(identity["depends_on"]) == {"identity-db", "mailpit"}
+    assert identity["deploy"]["resources"]["limits"]["memory"] == "256m"
+
+
+def test_identity_links_point_at_the_public_site_and_mail_stays_in_the_demo_inbox():
+    env = SERVICES["identity"]["environment"]
+    assert env["IDENTITY_LOGIN_LINK_URL"] == (
+        "https://${LEDGERMESH_SITE_ADDRESS:?LEDGERMESH_SITE_ADDRESS is required}/auth/verify"
+    )
+    assert env["IDENTITY_SMTP_HOST"] == "mailpit"
+    assert env["IDENTITY_SMTP_PORT"] == "1025"
+    assert env["IDENTITY_SMTP_DEMO_INBOX"] == "true"
+    # No real SMTP provider and no credentials: nothing can reach a real mailbox.
+    assert not {"IDENTITY_SMTP_USERNAME", "IDENTITY_SMTP_SECRET"} & set(env)
+
+
+def test_the_staging_identity_settings_are_accepted_by_the_service():
+    from services.identity.app.settings import IdentitySettings
+
+    env = dict(SERVICES["identity"]["environment"])
+    env["IDENTITY_LOGIN_LINK_URL"] = "https://34-83-5-88.sslip.io/auth/verify"
+    env["IDENTITY_EMAIL_FROM"] = "LedgerMesh <no-reply@34-83-5-88.sslip.io>"
+    settings = IdentitySettings.from_env(env)
+    assert settings.secure_cookies and settings.smtp_demo_inbox
+
+
+def test_mailpit_is_pinned_private_and_serves_its_ui_under_inbox():
+    mailpit = SERVICES["mailpit"]
+    assert mailpit["image"] == LOCAL["services"]["mailpit"]["image"]
+    assert re.fullmatch(r"axllent/mailpit:v\d+\.\d+\.\d+", mailpit["image"])
+    assert "ports" not in mailpit and "volumes" not in mailpit
+    assert mailpit["environment"]["MP_WEBROOT"] == "/inbox/"
+    assert set(mailpit["networks"]) == {"backend", "proxy"}
+    assert mailpit["deploy"]["resources"]["limits"]["memory"] == "128m"
+
+
+def test_stack_migrates_and_starts_identity_and_the_inbox():
+    stack = (STAGING / "stack.sh").read_text()
+    assert '"identity:identity:8005:identity-db:identity:identity"' in stack
+    assert (
+        'for spec in "${DB_SERVICES[@]}"; do\n    service="$(field "$spec" 1)"\n    module' in stack
+    )
+    assert re.search(r"^DATA_TIER=\(.*\bidentity-db\b", stack, re.MULTILINE)
+    assert re.search(r"^GATEWAY_TIER=\(.*\bmailpit identity\b", stack, re.MULTILINE)
+    assert re.search(r"^PASSWORD_KEYS=\(.*\bIDENTITY_DB_PASSWORD\b", stack, re.MULTILINE)
+    assert "postgres/identity" in stack
 
 
 # ---- tracing and dashboards: Jaeger and Grafana behind the viewer login ------------------

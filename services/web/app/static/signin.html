@@ -1,0 +1,82 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta name="referrer" content="no-referrer" />
+    <title>Sign in to LedgerMesh</title>
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+    <link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500&family=IBM+Plex+Sans:wght@400;500;600;700&display=swap" rel="stylesheet" />
+    <link rel="stylesheet" href="/static/styles.css" />
+  </head>
+  <body class="app">
+    <nav class="topbar" aria-label="Main">
+      <div class="topbar-inner">
+        <a class="brand" href="/" aria-label="LedgerMesh home">
+          <svg class="logo" viewBox="0 0 24 24" aria-hidden="true"><rect width="24" height="24" rx="6" fill="currentColor"/><path d="M7 7H17V17H7Z M7 7L17 17" fill="none" stroke="#fff" stroke-width="1.5" opacity=".75"/><g fill="#fff"><circle cx="7" cy="7" r="2.3"/><circle cx="17" cy="7" r="2.3"/><circle cx="17" cy="17" r="2.3"/><circle cx="7" cy="17" r="2.3"/></g></svg>
+          LedgerMesh
+        </a>
+        <div class="topnav">
+          <a href="/#how">How it works</a>
+          <a href="/#compare">Protocols</a>
+          <a href="https://github.com/sonalilonkar1/LedgerMesh">GitHub</a>
+        </div>
+        <a class="button small secondary" href="/demo">Open demo</a>
+      </div>
+    </nav>
+
+    <div class="head-band">
+    <header class="page-head">
+      <div>
+        <p class="breadcrumb"><a href="/">LedgerMesh</a> / Sign in</p>
+        <h1>Sign in</h1>
+        <p class="subtitle">No password. We email you a link that signs you in once.</p>
+      </div>
+    </header>
+    </div>
+
+    <main class="workspace signin">
+      <div id="error" class="error" role="alert" hidden></div>
+
+      <section id="checking" class="panel" aria-live="polite">
+        <p class="muted">Checking your session…</p>
+      </section>
+
+      <section id="request" class="panel" aria-labelledby="request-heading" hidden>
+        <h2 id="request-heading">Get a sign-in link</h2>
+        <form id="signin-form" class="signin-form" novalidate>
+          <label for="email">Email address</label>
+          <input id="email" name="email" type="email" autocomplete="email" maxlength="254" required />
+          <button id="send-link" type="submit">Send sign-in link</button>
+        </form>
+        <p id="sent" class="notice" role="status" hidden></p>
+        <p class="hint">
+          The link works once and expires in 15 minutes. On the hosted staging site, sign-in
+          emails go to a private demo inbox, not to real mailboxes.
+          The <a href="/demo">guest demo</a> needs no sign-in.
+        </p>
+      </section>
+
+      <section id="confirm" class="panel" aria-labelledby="confirm-heading" hidden>
+        <h2 id="confirm-heading">Confirm sign-in</h2>
+        <p class="muted">Finish signing in to LedgerMesh in this browser. The link stops working after this.</p>
+        <button id="confirm-signin" type="button">Sign in to LedgerMesh</button>
+      </section>
+
+      <section id="signed-in" class="panel" aria-labelledby="signed-in-heading" hidden>
+        <h2 id="signed-in-heading">You are signed in</h2>
+        <dl class="kpis">
+          <div><dt>Email</dt><dd><span id="user-email"></span></dd></div>
+          <div><dt>Role</dt><dd><span id="user-role"></span></dd></div>
+        </dl>
+        <p class="actions">
+          <a class="button" href="/demo">Open demo</a>
+          <button id="signout" type="button" class="secondary">Sign out</button>
+        </p>
+      </section>
+    </main>
+
+    <script type="module" src="/static/signin.js"></script>
+  </body>
+</html>

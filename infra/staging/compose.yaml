@@ -135,7 +135,7 @@ services:
       resources:
         limits:
           cpus: "0.25"
-          memory: 256m
+          memory: 192m
     networks: [backend]
 
   kafka:
@@ -250,6 +250,13 @@ services:
     healthcheck:
       <<: *service-healthcheck
       test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/health', timeout=2)"]
+    # Two of them now, so each gets half the usual API memory (about 85 MiB
+    # in use with the Saga worker), keeping the VM under its 13 GiB budget.
+    deploy:
+      resources:
+        limits:
+          cpus: "1.0"
+          memory: 256m
 
   coordinator-b: *coordinator
 
@@ -587,6 +594,8 @@ services:
       COORDINATOR_URL: http://coordinator:8000,http://coordinator-b:8000
       WALLET_URL: http://wallet:8001
       CATALOG_URL: http://catalog:8002
+      # LM-052 sign-in. Not in depends_on: the guest demo must not wait for it.
+      IDENTITY_URL: http://identity:8005
       WEB_SESSION_SECRET: ${WEB_SESSION_SECRET:?WEB_SESSION_SECRET is required}
       WEB_COOKIE_SECURE: "true"
       LAB_URL: http://lab:8090
@@ -607,6 +616,59 @@ services:
           cpus: "0.5"
           memory: 256m
     networks: [proxy]
+
+  # ---- Passwordless sign-in and its demo inbox (LM-052) ------------------------
+  # Identity runs from the Coordinator image, like the web app; stack.sh runs
+  # its migrations with the other services' before it starts. Sign-in emails go
+  # to Mailpit on the private networks, never to a real mailbox: the presenter
+  # opens the inbox at https://<site>/inbox/, which Caddy serves only behind
+  # basic auth. Neither container publishes a port or has egress.
+
+  identity-db:
+    <<: *postgres
+    environment:
+      POSTGRES_USER: identity
+      POSTGRES_PASSWORD: ${IDENTITY_DB_PASSWORD:?IDENTITY_DB_PASSWORD is required}
+      POSTGRES_DB: identity
+    volumes:
+      - ${LEDGERMESH_DATA_DIR:?LEDGERMESH_DATA_DIR is required}/postgres/identity:/var/lib/postgresql/data
+    deploy:
+      resources:
+        limits:
+          cpus: "0.5"
+          memory: 512m
+
+  identity:
+    <<: *api
+    image: ${LEDGERMESH_COORDINATOR_IMAGE:?LEDGERMESH_COORDINATOR_IMAGE is required}
+    # The web app is the only caller and forwards the browser's address, which
+    # Identity's per-IP rate limits use. Caddy never routes to Identity.
+    command: ["python", "-m", "uvicorn", "services.identity.app.main:app", "--host", "0.0.0.0", "--port", "8005", "--proxy-headers", "--forwarded-allow-ips", "*"]
+    environment:
+      SERVICE_NAME: identity
+      LEDGERMESH_ENV: staging
+      RUN_MIGRATIONS: "false"
+      DATABASE_URL: postgresql+psycopg://identity:${IDENTITY_DB_PASSWORD:?IDENTITY_DB_PASSWORD is required}@identity-db:5432/identity
+      # The emailed link opens the web app's page, which forwards to Identity.
+      IDENTITY_LOGIN_LINK_URL: https://${LEDGERMESH_SITE_ADDRESS:?LEDGERMESH_SITE_ADDRESS is required}/auth/verify
+      IDENTITY_EMAIL_FROM: LedgerMesh <no-reply@${LEDGERMESH_SITE_ADDRESS:?LEDGERMESH_SITE_ADDRESS is required}>
+      IDENTITY_SMTP_HOST: mailpit
+      IDENTITY_SMTP_PORT: "1025"
+      # Plain SMTP is allowed only for this private demo inbox, only in staging.
+      IDENTITY_SMTP_DEMO_INBOX: "true"
+    depends_on:
+      identity-db:
+        condition: service_healthy
+      mailpit:
+        condition: service_healthy
+    healthcheck:
+      <<: *service-healthcheck
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8005/health', timeout=2)"]
+    deploy:
+      resources:
+        limits:
+          cpus: "0.5"
+          memory: 256m
 
   # ---- Failure scenario lab (LM-058) ----
   # Runs the allow-listed scenarios (services/lab/app/registry.py) when the web
@@ -640,7 +702,26 @@ services:
       resources:
         limits:
           cpus: "0.5"
-          memory: 256m
+          memory: 192m
+
+  mailpit:
+    image: axllent/mailpit:v1.33.1
+    restart: unless-stopped
+    environment:
+      # The UI and its API live under /inbox/, the path Caddy forwards.
+      MP_WEBROOT: /inbox/
+      MP_MAX_MESSAGES: "200"
+    healthcheck:
+      <<: *service-healthcheck
+      test: ["CMD", "/mailpit", "readyz"]
+    logging: *logging
+    deploy:
+      resources:
+        limits:
+          cpus: "0.25"
+          memory: 128m
+    # backend: SMTP from Identity. proxy: Caddy reaches the web UI.
+    networks: [backend, proxy]
 
   # ---- Public HTTPS gateway: the only container with host ports ----
 

@@ -26,10 +26,15 @@
 #   POST /api/guest-sessions, GET|DELETE /api/guest-sessions/current,
 #   GET  /api/rewards, POST /api/demo/redemptions,
 #   GET  /api/demo/redemptions/{transaction_id}          -> web (guest demo API)
+#   GET  /signin, /auth/verify, /static/signin.js,
+#   POST /api/auth/{login-requests|verify|logout},
+#   GET  /api/me                                         -> web (LM-052 sign-in)
 #   GET  /lab and its assets, GET /api/lab, POST|DELETE /api/lab/access,
 #   POST|GET /api/lab/runs, GET /api/lab/runs/{run_id}   -> web (failure lab, LM-058)
 #   ANY  /grafana, /grafana/*   -> grafana (viewer login required, else 401)
 #   ANY  /jaeger, /jaeger/*     -> jaeger  (viewer login required, else 401)
+#   ANY  /inbox, /inbox/*       -> mailpit (viewer login required, else 401;
+#                                  LM-052 sign-in demo inbox)
 #
 # Coordinator routes go to whichever of the two Coordinators is the etcd
 # leader (LM-058): /leadership answers 200 only on the leader, so the other
@@ -199,7 +204,7 @@
 
 	@web_assets {
 		method GET
-		path_regexp ^/static/(demo\.js|ui\.js|polling\.js|styles\.css|lab\.js|lab-view\.js)$
+		path_regexp ^/static/(demo\.js|ui\.js|polling\.js|styles\.css|signin\.js|lab\.js|lab-view\.js)$
 	}
 	handle @web_assets {
 		reverse_proxy web:8080
@@ -297,6 +302,34 @@
 		reverse_proxy web:8080
 	}
 
+	# ---- Passwordless sign-in (LM-052) ---------------------------------------
+	# The web app forwards these to the Identity Service, which is never
+	# reached directly. /api/me reads the session; the rest are JSON POSTs.
+
+	@signin_pages {
+		method GET
+		path_regexp ^/(signin|auth/verify)$
+	}
+	handle @signin_pages {
+		reverse_proxy web:8080
+	}
+
+	@auth_api {
+		method POST
+		path_regexp ^/api/auth/(login-requests|verify|logout)$
+	}
+	handle @auth_api {
+		reverse_proxy web:8080
+	}
+
+	@current_user {
+		method GET
+		path /api/me
+	}
+	handle @current_user {
+		reverse_proxy web:8080
+	}
+
 	# ---- Observability UIs, behind the viewer login ---------------------------
 	# Grafana (dashboards, Explore) and Jaeger (traces), read-only for the
 	# viewer. `route` keeps the order as written, so the login is checked
@@ -328,6 +361,24 @@
 			import viewer_login
 			redir /jaeger /jaeger/ 308
 			reverse_proxy jaeger:16686 {
+				header_up -Authorization
+			}
+		}
+	}
+
+	# ---- Sign-in demo inbox (LM-052), behind the same viewer login -------------
+	# Mailpit's web UI and its API, served under /inbox/ (MP_WEBROOT). Staging
+	# sends every sign-in email here instead of to a real mailbox; the
+	# presenter opens it to click the link. Same login as Grafana and Jaeger.
+
+	@demo_inbox {
+		path /inbox /inbox/*
+	}
+	handle @demo_inbox {
+		route {
+			import viewer_login
+			redir /inbox /inbox/ 308
+			reverse_proxy mailpit:8025 {
 				header_up -Authorization
 			}
 		}

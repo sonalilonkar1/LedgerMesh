@@ -3,10 +3,11 @@
 The Caddyfile's named matchers and `handle` blocks are parsed and replayed
 in order by a tiny router, so each allowed route is checked to reach the
 right upstream with the right path, and each internal or write route is
-checked to fall through to the catch-all 404. Grafana and Jaeger are the
-only routes behind the viewer login: the router answers 401 for them unless
-the request is authenticated. The live proof (the real Caddy, encoded paths
-included) is part of local validation and the LM-050 hosted smoke suite.
+checked to fall through to the catch-all 404. Grafana, Jaeger and the LM-052
+sign-in demo inbox are the only routes behind the viewer login: the router
+answers 401 for them unless the request is authenticated. The live proof (the
+real Caddy, encoded paths included) is part of local validation and the
+LM-050 hosted smoke suite.
 """
 
 import re
@@ -223,6 +224,14 @@ ALLOWED = [
     ("GET", "/api/rewards", "web:8080", "/api/rewards"),
     ("POST", "/api/demo/redemptions", "web:8080", "/api/demo/redemptions"),
     ("GET", f"/api/demo/redemptions/{UUID}", "web:8080", f"/api/demo/redemptions/{UUID}"),
+    # Passwordless sign-in through the web app (LM-052).
+    ("GET", "/signin", "web:8080", "/signin"),
+    ("GET", "/auth/verify", "web:8080", "/auth/verify"),
+    ("GET", "/static/signin.js", "web:8080", "/static/signin.js"),
+    ("POST", "/api/auth/login-requests", "web:8080", "/api/auth/login-requests"),
+    ("POST", "/api/auth/verify", "web:8080", "/api/auth/verify"),
+    ("POST", "/api/auth/logout", "web:8080", "/api/auth/logout"),
+    ("GET", "/api/me", "web:8080", "/api/me"),
     # Failure scenario lab (LM-058): page, assets and the web app's lab API.
     ("GET", "/lab", "web:8080", "/lab"),
     ("GET", "/static/lab.js", "web:8080", "/static/lab.js"),
@@ -313,6 +322,20 @@ DENIED = [
     ("DELETE", f"/api/demo/redemptions/{UUID}"),
     ("GET", "/demo/"),
     ("GET", "/health/web"),
+    # Sign-in (LM-052): the Identity Service itself is never public.
+    ("POST", "/signin"),
+    ("GET", "/signin/"),
+    ("GET", "/static/signin.html"),
+    ("GET", "/api/auth/login-requests"),
+    ("GET", "/api/auth/verify"),
+    ("POST", "/api/auth/sessions"),
+    ("POST", "/api/me"),
+    ("GET", "/v1/auth/verify"),
+    ("POST", "/v1/auth/login-requests"),
+    ("GET", "/v1/me"),
+    ("GET", "/v1/sessions/introspect"),
+    ("GET", "/v1/operator/auth-events"),
+    ("GET", "/identity/v1/me"),
     # The lab service and the Coordinators' leadership routes are never public.
     ("GET", "/leadership"),
     ("POST", "/internal/v1/leadership/step-down"),
@@ -377,6 +400,7 @@ def test_every_proxied_upstream_is_a_service_api():
         "web:8080",  # LM-051: landing page and guest demo
         "grafana:3000",  # behind the viewer login
         "jaeger:16686",  # behind the viewer login
+        "mailpit:8025",  # LM-052 sign-in demo inbox, behind the viewer login
     }
 
 
@@ -392,6 +416,12 @@ OBSERVABILITY = [
     ("GET", "/jaeger/search", "jaeger:16686"),
     ("GET", "/jaeger/api/traces", "jaeger:16686"),
     ("GET", "/jaeger/static/index.js", "jaeger:16686"),
+    # The sign-in demo inbox (LM-052): Mailpit UI and API under /inbox/.
+    ("GET", "/inbox/", "mailpit:8025"),
+    ("GET", "/inbox/api/v1/messages", "mailpit:8025"),
+    ("GET", "/inbox/api/events", "mailpit:8025"),
+    ("PUT", "/inbox/api/v1/messages", "mailpit:8025"),
+    ("DELETE", "/inbox/api/v1/messages", "mailpit:8025"),
 ]
 
 
@@ -402,14 +432,25 @@ def test_observability_routes_need_the_viewer_login(method, path, upstream):
     assert route(method, path, login=True) == (upstream, path)
 
 
-@pytest.mark.parametrize("path", ["/grafana", "/jaeger"])
+@pytest.mark.parametrize("path", ["/grafana", "/jaeger", "/inbox"])
 def test_the_bare_prefixes_redirect_only_after_the_login(path):
     assert route("GET", path) == 401
     assert route("GET", path, login=True) == 308
 
 
 @pytest.mark.parametrize(
-    "path", ["/grafanas", "/grafana-x", "/jaegerui", "/jaeger.json", "/api/grafana/", "/3000"]
+    "path",
+    [
+        "/grafanas",
+        "/grafana-x",
+        "/jaegerui",
+        "/jaeger.json",
+        "/api/grafana/",
+        "/3000",
+        "/inboxes",
+        "/inbox.html",
+        "/8025",
+    ],
 )
 def test_look_alike_prefixes_are_404(path):
     assert route("GET", path, login=True) == 404
@@ -437,14 +478,14 @@ def proxy_block(upstream: str) -> list[list[str]]:
     return directives[directives.index(["reverse_proxy", upstream]) + 1 :]
 
 
-@pytest.mark.parametrize("upstream", ["grafana:3000", "jaeger:16686"])
+@pytest.mark.parametrize("upstream", ["grafana:3000", "jaeger:16686", "mailpit:8025"])
 def test_the_login_is_checked_first_and_never_forwarded(upstream):
     # `route` keeps the written order, so the login comes before the redirect.
     assert handle_for(upstream).directives[:2] == [["route"], ["import", "viewer_login"]]
     assert ["header_up", "-Authorization"] in proxy_block(upstream)
 
 
-def test_only_the_observability_routes_use_the_login():
+def test_only_the_observability_routes_and_the_demo_inbox_use_the_login():
     with_login = {
         d[1]
         for h in HANDLES
@@ -452,7 +493,7 @@ def test_only_the_observability_routes_use_the_login():
         for d in h.directives
         if d[0] == "reverse_proxy"
     }
-    assert with_login == {"grafana:3000", "jaeger:16686"}
+    assert with_login == {"grafana:3000", "jaeger:16686", "mailpit:8025"}
 
 
 def test_grafana_gets_the_caddy_authenticated_user_only():

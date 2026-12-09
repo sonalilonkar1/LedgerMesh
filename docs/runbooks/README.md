@@ -7,6 +7,7 @@ check and how to fix it, and links to the detailed guide for that area.
 |---|---|
 | Alerts: what each one means and how to triage it | [alerts.md](alerts.md) |
 | Hosted staging: deploy, rollback, logs, backup, disaster recovery | [deployment/staging.md](../deployment/staging.md) |
+| Sign-in on staging and the demo inbox: how it works, demo script | [signin-demo.md](signin-demo.md) |
 | Local Compose stack: ports, volumes, prepared transactions | [infra/README.md](../../infra/README.md) |
 | Kubernetes (kind) | [infra/k8s/README.md](../../infra/k8s/README.md#troubleshooting) |
 | How the protocols run, step by step | [architecture overview](../architecture/overview.md) |

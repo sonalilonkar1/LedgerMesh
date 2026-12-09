@@ -50,7 +50,7 @@ Internet ──TCP 80/443──▶ caddy ──proxy──▶ coordinator + coor
 - **Two Coordinators (LM-058):** `coordinator` and `coordinator-b` run the same image and settings. They elect a leader through `etcd` ([docs/leadership.md](../leadership.md)). Only the leader runs the recovery loop and the Saga worker, and only the leader answers `GET /leadership` with 200, so Caddy sends Coordinator traffic to whichever one is leader (`lb_policy first`, health check on `/leadership`). If the leader stops, the other takes over within about 10 seconds. `etcd` is a single node: it gives real failover between the two Coordinators, not high availability of the VM.
 
 - **Firewall:** only TCP 80 and 443 are open to the internet. TCP 22 is open only to Google's IAP range `35.235.240.0/20`. The VM uses its own VPC, `ledgermesh-staging`, not the `default` network.
-- **Containers** (`infra/staging/compose.yaml`): Kafka, four PostgreSQL databases, four APIs, four Kafka consumers, the web app (landing page and guest demo, §15), monitoring (§17), Jaeger and Grafana (§18) and Caddy. Only Caddy has host ports. Every container has `restart: unless-stopped`, CPU and memory limits, and `json-file` logs capped at 5 × 10 MB.
+- **Containers** (`infra/staging/compose.yaml`): Kafka, five PostgreSQL databases, four APIs, four Kafka consumers, the web app (landing page and guest demo, §15), the Identity Service with its Mailpit demo inbox (sign-in, §15), monitoring (§17), Jaeger and Grafana (§18) and Caddy. Only Caddy has host ports. Every container has `restart: unless-stopped`, CPU and memory limits, and `json-file` logs capped at 5 × 10 MB.
 - **Images:** `ghcr.io/sonalilonkar1/ledgermesh-<service>:<full commit sha>` ([IMAGES.md](../../infra/IMAGES.md)). The four consumers run the same images with a different command (`python -m services.<service>.app.saga_worker`, `python -m services.audit_ledger.app.event_worker`).
 - **Data** on the persistent disk:
 
@@ -83,6 +83,9 @@ Caddy (`infra/staging/Caddyfile`) forwards only these routes. Everything else, i
 | `GET /api/rewards`, `POST /api/demo/redemptions`, `GET /api/demo/redemptions/{transaction_id}` | Web app: the guest's rewards, redemptions and their status |
 | `GET /lab`, `GET /static/{lab.js,lab-view.js}` | Web app: failure scenario lab page (§15.1) |
 | `GET /api/lab`, `POST` and `DELETE /api/lab/access`, `POST` and `GET /api/lab/runs`, `GET /api/lab/runs/{run_id}` | Web app: lab scenarios and access state, the access code, and runs |
+| `GET /signin`, `GET /auth/verify`, `GET /static/signin.js` | Web app: sign-in page, where the emailed link lands (LM-052) |
+| `POST /api/auth/login-requests`, `POST /api/auth/verify`, `POST /api/auth/logout`, `GET /api/me` | Web app, which forwards to the private Identity Service |
+| `/inbox`, `/inbox/*` (viewer login, else 401) | Mailpit sign-in demo inbox (LM-052, [runbook](../runbooks/signin-demo.md)) |
 | `/grafana`, `/grafana/*` (viewer login, else 401) | Grafana, read-only as a Viewer (§18) |
 | `/jaeger`, `/jaeger/*` (viewer login, else 401) | Jaeger UI and query API (§18) |
 
@@ -119,7 +122,7 @@ bash infra/staging/provision.sh up \
 3. Creates two firewall rules for the network tag `ledgermesh-staging`: `allow-web` (TCP 80 and 443 from anywhere) and `allow-iap-ssh` (TCP 22 from `35.235.240.0/20`).
 4. Reserves the static IPv4 `ledgermesh-staging-ip`.
 5. Creates the VM service account `ledgermesh-staging-vm`, with only `roles/logging.logWriter` at project level.
-6. Creates the four secrets `ledgermesh-staging-{coordinator,wallet,catalog,audit-ledger}-db-password`. If a secret has no enabled version, it adds a random 64-hex-character value (`openssl rand -hex 32`), piped straight to Secret Manager and never printed. The VM service account gets `secretAccessor` on each of these four secrets only.
+6. Creates the five secrets `ledgermesh-staging-{coordinator,wallet,catalog,audit-ledger,identity}-db-password`. If a secret has no enabled version, it adds a random 64-hex-character value (`openssl rand -hex 32`), piped straight to Secret Manager and never printed. The VM service account gets `secretAccessor` on each of these five secrets only.
 7. Creates the daily snapshot schedule `ledgermesh-data-daily` (7 days, snapshots kept if the disk is deleted) and the 30 GB `pd-balanced` disk `ledgermesh-data`.
 8. Creates the VM: Shielded VM, the VM service account, the data disk attached with `auto-delete=no`, OS Login on, project SSH keys blocked, `vm-startup.sh` as the startup script, `deploy-agent.sh` as the metadata `ledgermesh-deploy-agent`, and the metadata `ledgermesh-site-address=<ip-with-dashes>.sslip.io` and `ledgermesh-acme-email`.
 9. Grants each `--admin-member` IAP tunnelling (only to port 22), `compute.viewer`, OS Login admin on the VM, and `serviceAccountUser` on the VM service account (OS Login requires it for a VM that runs as a service account).
@@ -402,7 +405,7 @@ Keep `caddy/` so the certificate is not requested again. `infra/scripts/seed.py`
 
 ## 10. Secrets and rotation
 
-- The four database passwords live only in Secret Manager. `render-env.sh` reads them at deploy time with the VM's service account and writes `/etc/ledgermesh/staging.env`, mode `0600`, owned by root. It never prints them. The file is never committed, copied into a log bundle, or baked into an image.
+- The five database passwords (the fifth, `ledgermesh-staging-identity-db-password`, is for the Identity Service, LM-052) live only in Secret Manager. `render-env.sh` reads them at deploy time with the VM's service account and writes `/etc/ledgermesh/staging.env`, mode `0600`, owned by root. It never prints them. The file is never committed, copied into a log bundle, or baked into an image.
 - No container can read the secrets itself: only Caddy is on a Docker network with internet egress, and the startup script installs a `DOCKER-USER` iptables rule that rejects container traffic to the metadata server `169.254.169.254`, so no container can obtain the VM service account's token (`stack.sh verify egress` checks both).
 - Docker passes the passwords to containers as environment variables, so anyone with root or Docker access on the VM can read them: the named admins. The deploy service account used by the GitHub workflows has neither: it can only run the deploy agent as root, and the agent deploys only commits on `main` (§12).
 - `WEB_SESSION_SECRET` signs the guest demo's session cookies. It is not in Secret Manager: `render-env.sh` generates it on the VM the first time and keeps it from the existing `staging.env` on every later render, so guest sessions survive a redeploy. To rotate it, delete its line from `/etc/ledgermesh/staging.env` and redeploy; every open guest session ends. `collect-logs` redacts it like the passwords.
@@ -574,6 +577,7 @@ The web app (`services/web`, LM-051) serves the public landing page at `/` and a
 - **Guest data** expires with the session but is never deleted, because the invariant checks (LM-031) need every redemption's wallet records.
 - **Rollback:** the Caddyfile and compose file are part of each release bundle (`deploy.sh`), so rolling back restores the matching web app and gateway routes.
 - **Check:** `stack.sh verify health` fetches `https://<site>/` and expects the landing page.
+- **Sign-in (LM-052):** `/signin` lets a visitor sign in with an email link; the guest demo never needs it. The web app forwards to `identity` (Coordinator image, port 8005, `backend` and `proxy` networks, 0.5 CPU and 256 MB), which has its own `identity-db` (0.5 CPU, 512 MB, data in `postgres/identity`) and is migrated by `stack.sh` with the other services. Every sign-in email goes to `mailpit` (pinned `v1.33.1`, 0.25 CPU, 128 MB, in-memory, no ports), whose UI Caddy serves at `/inbox/` behind the same viewer login as Grafana and Jaeger (§18). `stack.sh verify health` also checks that `/signin` is served and that `/inbox/` is `401` without the login. How it works and the demo script: [runbooks/signin-demo.md](../runbooks/signin-demo.md).
 
 ### 15.1 Failure scenario lab (LM-058)
 

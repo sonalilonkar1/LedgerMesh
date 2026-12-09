@@ -47,9 +47,12 @@ BASE_URL_PATTERN = re.compile(r"^https://[A-Za-z0-9.-]+(:[0-9]{1,5})?/?$")
 # Host ports that must stay closed: SSH (IAP only), Caddy admin, the four APIs,
 # PostgreSQL, every Kafka listener, Prometheus, Alertmanager, and Grafana and
 # Jaeger (served only through Caddy, behind the viewer login), including
-# Jaeger's OTLP and admin ports (infra/staging/compose.yaml, provision.sh).
+# Jaeger's OTLP and admin ports, and the LM-052 Identity Service and Mailpit
+# (SMTP and UI; the inbox is served only through Caddy) (infra/staging/compose.yaml,
+# provision.sh).
 DEFAULT_CLOSED_PORTS = (
     22,
+    1025,
     2019,
     3000,
     4317,
@@ -59,6 +62,8 @@ DEFAULT_CLOSED_PORTS = (
     8001,
     8002,
     8003,
+    8005,
+    8025,
     9090,
     9092,
     9093,

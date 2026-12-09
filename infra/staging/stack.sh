@@ -8,7 +8,8 @@
 #                       migrations and the LM-018 topic bootstrap, start
 #                       everything, then run every check. Needs --sha or the
 #                       LEDGERMESH_*_IMAGE variables.
-#   migrate             Run `alembic upgrade head` for the four services.
+#   migrate             Run `alembic upgrade head` for the four services and
+#                       Identity (LM-052).
 #   topics              Run the LM-018 topic bootstrap (idempotent).
 #   verify <check>      prepared-transactions | topics | ports | egress |
 #                       db-isolation | health | workers | alerting | all
@@ -92,6 +93,12 @@ SERVICES=(
   "catalog:catalog:8002:catalog-db:catalog:catalog:LEDGERMESH_CATALOG_IMAGE"
   "audit-ledger:audit_ledger:8003:audit-ledger-db:audit_ledger:audit_ledger:LEDGERMESH_AUDIT_LEDGER_IMAGE"
 )
+# Services with a database but no image of their own: they run from the
+# Coordinator image (LM-052 sign-in). Same fields, without the image variable.
+SHARED_IMAGE_SERVICES=(
+  "identity:identity:8005:identity-db:identity:identity"
+)
+DB_SERVICES=("${SERVICES[@]}" "${SHARED_IMAGE_SERVICES[@]}")
 # The Coordinator's Saga worker runs inside each Coordinator, under its
 # leadership lease (LM-058), so it is not a container of its own.
 WORKERS=(wallet-saga catalog-saga audit-consumer)
@@ -102,9 +109,9 @@ EXPORTERS=(ops-exporter invariant-exporter)
 # it from their first request. Grafana (LM-034) starts after Prometheus.
 TRACING_TIER=(jaeger)
 DASHBOARD_TIER=(grafana)
-DATA_TIER=(kafka etcd coordinator-db wallet-db catalog-db audit-ledger-db)
-GATEWAY_TIER=(coordinator coordinator-b wallet catalog audit-ledger lab web caddy)
-PASSWORD_KEYS=(COORDINATOR_DB_PASSWORD WALLET_DB_PASSWORD CATALOG_DB_PASSWORD AUDIT_LEDGER_DB_PASSWORD)
+DATA_TIER=(kafka etcd coordinator-db wallet-db catalog-db audit-ledger-db identity-db)
+GATEWAY_TIER=(coordinator coordinator-b wallet catalog audit-ledger mailpit identity lab web caddy)
+PASSWORD_KEYS=(COORDINATOR_DB_PASSWORD WALLET_DB_PASSWORD CATALOG_DB_PASSWORD AUDIT_LEDGER_DB_PASSWORD IDENTITY_DB_PASSWORD)
 
 die() {
   echo "stack: $*" >&2
@@ -228,7 +235,7 @@ compose() {
 
 prepare_dirs() {
   local dir
-  for dir in kafka etcd postgres/coordinator postgres/wallet postgres/catalog postgres/audit-ledger caddy/data caddy/config prometheus alertmanager/config alertmanager/data; do
+  for dir in kafka etcd postgres/coordinator postgres/wallet postgres/catalog postgres/audit-ledger postgres/identity caddy/data caddy/config prometheus alertmanager/config alertmanager/data; do
     mkdir -p "$DATA_DIR/$dir"
   done
   if [[ "$(id -u)" == "0" ]]; then
@@ -285,7 +292,7 @@ render_alerting() {
 
 run_migrations() {
   local spec service module
-  for spec in "${SERVICES[@]}"; do
+  for spec in "${DB_SERVICES[@]}"; do
     service="$(field "$spec" 1)"
     module="$(field "$spec" 2)"
     log "migrating $service"
@@ -432,10 +439,10 @@ sys.exit(1 if failed else 0)
 
 verify_db_isolation() {
   local spec other service targets
-  for spec in "${SERVICES[@]}"; do
+  for spec in "${DB_SERVICES[@]}"; do
     service="$(field "$spec" 1)"
     targets=()
-    for other in "${SERVICES[@]}"; do
+    for other in "${DB_SERVICES[@]}"; do
       [[ "$other" == "$spec" ]] && continue
       targets+=("$(field "$other" 4)/$(field "$other" 6)")
     done
@@ -476,7 +483,7 @@ verify_egress() {
   done <<<"$(project_containers)"
   [[ "$count" -gt 0 ]] || die "no containers found for project $PROJECT"
   echo "ok  only caddy and alertmanager (SMTP) are on a network with internet egress"
-  for spec in "${SERVICES[@]}"; do
+  for spec in "${DB_SERVICES[@]}"; do
     service="$(field "$spec" 1)"
     compose exec -T "$service" python -c "$METADATA_PY" \
       || die "$service: metadata check failed (the server is reachable or the check could not run)"
@@ -557,13 +564,20 @@ verify_health() {
   fi
   grep -q 'id="try-demo"' <<<"$body" || die "https://$site/ is not the LedgerMesh landing page"
   echo "ok  https://$site/ -> landing page"
-  # Grafana and Jaeger are behind the viewer login: without it, 401. The
-  # same curl options without --fail, which would turn the 401 into an error.
+  # Passwordless sign-in (LM-052): the page is public.
+  if ! body="$(curl "${curl_args[@]}" "https://$site:$HTTPS_PORT/signin" 2>&1)"; then
+    die "https://$site:$HTTPS_PORT/signin did not answer: $body"
+  fi
+  grep -q 'id="signin-form"' <<<"$body" || die "https://$site/signin is not the sign-in page"
+  echo "ok  https://$site/signin -> sign-in page"
+  # Grafana, Jaeger and the sign-in demo inbox are behind the viewer login:
+  # without it, 401. The same curl options without --fail, which would turn
+  # the 401 into an error.
   local probe_args=() arg
   for arg in "${curl_args[@]}"; do
     [[ "$arg" == "--fail" ]] || probe_args+=("$arg")
   done
-  for path in /grafana/ /jaeger/; do
+  for path in /grafana/ /jaeger/ /inbox/; do
     if ! body="$(curl "${probe_args[@]}" -o /dev/null -w '%{http_code}' "https://$site:$HTTPS_PORT$path" 2>&1)"; then
       die "https://$site:$HTTPS_PORT$path did not answer: $body"
     fi

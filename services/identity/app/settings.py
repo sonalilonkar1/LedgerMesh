@@ -8,8 +8,12 @@ several depend on each other, so they are parsed and checked once here.
 
 Outside ``LEDGERMESH_ENV=local`` or ``test`` the service refuses to start with
 a plain-HTTP login link or an unencrypted SMTP connection: both would expose
-the one-time login token. An unset ``LEDGERMESH_ENV`` counts as deployed, so a
-missing variable fails safe (secure cookies, strict checks).
+the one-time login token. The one exception is ``IDENTITY_SMTP_DEMO_INBOX``,
+allowed only with ``LEDGERMESH_ENV=staging``: hosted staging delivers every
+sign-in email to a Mailpit demo inbox on its private Docker network, so the
+message never leaves the VM and no real mailbox receives it. An unset
+``LEDGERMESH_ENV`` counts as deployed, so a missing variable fails safe (secure
+cookies, strict checks).
 """
 
 from __future__ import annotations
@@ -81,6 +85,8 @@ class IdentitySettings:
     # The provider's SMTP API key. Never logged or shown in repr().
     smtp_secret: str = field(default="", repr=False)
     smtp_timeout_seconds: int = 10
+    # Staging only: plain SMTP to the Mailpit demo inbox on the private network.
+    smtp_demo_inbox: bool = False
     email_from: str = "LedgerMesh <no-reply@example.com>"
 
     @property
@@ -143,6 +149,7 @@ class IdentitySettings:
             smtp_timeout_seconds=_int(
                 environ, "IDENTITY_SMTP_TIMEOUT_SECONDS", defaults.smtp_timeout_seconds
             ),
+            smtp_demo_inbox=_bool(environ, "IDENTITY_SMTP_DEMO_INBOX", False),
             email_from=environ.get("IDENTITY_EMAIL_FROM", defaults.email_from),
         )
         settings.validate()
@@ -162,12 +169,14 @@ class IdentitySettings:
             raise SettingsError("IDENTITY_LOGIN_LINK_URL must be an absolute http(s) URL")
         if link.fragment:
             raise SettingsError("IDENTITY_LOGIN_LINK_URL must not contain a fragment")
+        if self.smtp_demo_inbox and self.environment not in {*LOCAL_ENVIRONMENTS, "staging"}:
+            raise SettingsError("IDENTITY_SMTP_DEMO_INBOX is allowed only in staging")
         if self.is_local:
             return
         # Deployed: the link and the email carry a live login token.
         if link.scheme != "https":
             raise SettingsError("IDENTITY_LOGIN_LINK_URL must use https outside local/test")
-        if not (self.smtp_starttls or self.smtp_ssl):
+        if not (self.smtp_starttls or self.smtp_ssl or self.smtp_demo_inbox):
             raise SettingsError(
                 "Set IDENTITY_SMTP_STARTTLS or IDENTITY_SMTP_SSL outside local/test"
             )

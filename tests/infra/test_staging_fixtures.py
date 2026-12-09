@@ -208,6 +208,7 @@ def stack(tmp_path):
         "WALLET_DB_PASSWORD=wallet-test-pw-0123456789\n"  # gitleaks:allow
         "CATALOG_DB_PASSWORD=catalog-test-pw-0123456789\n"  # gitleaks:allow
         "AUDIT_LEDGER_DB_PASSWORD=audit-test-pw-0123456789\n"  # gitleaks:allow
+        "IDENTITY_DB_PASSWORD=identity-test-pw-0123456789\n"  # gitleaks:allow
     )
     env_file.chmod(0o600)
     log = tmp_path / "docker.log"

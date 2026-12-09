@@ -93,7 +93,7 @@ CONTAINER_IMAGES=(
   "coordinator:coordinator" "wallet:wallet" "catalog:catalog" "audit-ledger:audit-ledger"
   "coordinator-b:coordinator" "wallet-saga:wallet" "catalog-saga:catalog" "audit-consumer:audit-ledger"
 )
-PASSWORD_KEYS=(COORDINATOR_DB_PASSWORD WALLET_DB_PASSWORD CATALOG_DB_PASSWORD AUDIT_LEDGER_DB_PASSWORD)
+PASSWORD_KEYS=(COORDINATOR_DB_PASSWORD WALLET_DB_PASSWORD CATALOG_DB_PASSWORD AUDIT_LEDGER_DB_PASSWORD IDENTITY_DB_PASSWORD)
 
 ENV_FILE="/etc/ledgermesh/staging.env"
 SECRETS_SOURCE="gcp"
