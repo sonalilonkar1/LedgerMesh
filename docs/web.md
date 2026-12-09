@@ -84,7 +84,7 @@ Locally, Saga redemptions in the demo need the Saga workers running, the same as
 Every run creates its own new `guest-*` wallet with 1,000 points and uses only the `lab-sticker` and `lab-headphones` rewards, which the demo's reward list hides.
 
 **Result.** A run ends as:
-- `passed`: every check passed, and an invariant check (LM-031) that **succeeded after the run ended** found no violations;
+- `passed`: every check passed, and a successful invariant check (LM-031) that **started after the run ended** found no violations. A check that was already running when the run ended does not count, even if it finished later: it may have read the databases before the run's last writes. The exporter publishes both times (`ledgermesh_invariant_check_last_success_started_timestamp_seconds` and `..._last_success_timestamp_seconds`), and the page shows them with the run's end time;
 - `unverified`: the checks passed, but no fresh invariant result came within 45 seconds;
 - `failed`: a check failed or the invariant check found violations;
 - `error`: the run could not be carried out (a service unavailable, the Kafka message never seen). The invariants are then marked skipped.
@@ -158,4 +158,4 @@ Stack traces and internal details are written to this app's log, never to the re
 
 `services/web/tests/test_guest.py` covers the guest demo: signed and tampered cookies, expiry, one guest unable to read another's wallet or redemptions, the rate limits and the redemption cap (including a replayed cookie, concurrent redemptions and retries), the required secret outside local and test, and the happy path from **Try Demo** to a finished redemption.
 
-`services/web/tests/test_lab.py` covers the lab pages and routes: the access code and cookie, the rate limits, input checks, failover between Coordinators, and hiding `lab-*` rewards. `services/lab/tests/test_lab.py` covers the lab service with fake services: each scenario's pass and fail paths, the run store's single run and cooldown, and the invariant freshness rule.
+`services/web/tests/test_lab.py` covers the lab pages and routes: the access code and cookie, the rate limits, input checks, failover between Coordinators, and hiding `lab-*` rewards. `services/lab/tests/test_lab.py` covers the lab service with fake services: each scenario's pass and fail paths, the run store's single run and cooldown, and the invariant freshness rule, including a check that overlaps the run's end. `tests/hosted/test_failure_lab.py` checks the lab on a deployed site, and with `LEDGERMESH_HOSTED_LAB_CODE` runs all five scenarios there ([hosted suite](../tests/hosted/README.md)).
