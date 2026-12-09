@@ -61,9 +61,6 @@ make report
 These steps need people, not tools. Tick them in issue #66.
 
 - [ ] All four team members review the technical content and the author list.
-      Shailen's and Deven's surnames are not in the repository; add them to the
-      `\author` block, the PDF metadata (`pdfauthor`) and the two `misc`
-      entries in `references.bib`.
 - [ ] Plagiarism and citation review: every reference is a primary or
       authoritative source, and the text is the team's own wording.
 - [ ] Confirm with the instructor that the hosted URL and the repository URL
