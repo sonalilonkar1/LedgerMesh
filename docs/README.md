@@ -36,6 +36,7 @@ minutes. Then use this index.
 | [How to reproduce the experiments](experiments/README.md) | Harness, matrix, analysis: commands and expected output |
 | [LM-036 results](experiments/lm036/README.md) | The published 48-trial result set |
 | [LM-037 analysis](experiments/lm037/analysis.md) | Comparison table, charts, conclusions, recommendations |
+| [Project report (PDF)](../report/ledgermesh-report.pdf) | The final IEEE-format report (LM-054); sources and build in [report/](../report/README.md) |
 
 ## Final demonstration
 

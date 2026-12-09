@@ -36,7 +36,7 @@ results and analysis are in [experiments](experiments/README.md).
 | LM-042 | Security configuration and safeguards | Done ([security](security.md)) |
 | LM-043 | Technical documentation and runbook | Done |
 | LM-044 | Demo script and presentation | Done ([demo script](demo/LM-044-demo-script.md)); video recording pending |
-| LM-054 | IEEE-format report | Not started in the repository (issue #66 is open) |
+| LM-054 | IEEE-format report | Done ([report](../report/README.md), `make report`); team review before submission pending |
 
 ## Experiment limitations
 
