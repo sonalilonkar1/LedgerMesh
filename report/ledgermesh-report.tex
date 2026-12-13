@@ -722,8 +722,17 @@ lab can demonstrate failover with fencing. Kubernetes manifests were verified
 on a single-node kind cluster.
 
 % ---------------------------------------------------------------------------
-\section{Threats to Validity and Limitations}
+\section{Challenges and Limitations}
 \label{sec:limits}
+
+\paragraph*{Challenges}
+The experiments exposed three defects that unit tests had missed, each fixed
+before the published runs: \twopc{} prepares exhausting a participant's
+connection pool under contention, a Wallet Saga worker wedged by a blocking
+fencing check, and Saga refunds retried with a stale leader term after a
+Coordinator restart. Affected trials were re-run and are listed in the
+manifest. Making faults hit equivalent components in both modes was the other
+main challenge, discussed below.
 
 \paragraph*{Internal validity}
 Three trials per cell are too few for significance tests; we report means with
